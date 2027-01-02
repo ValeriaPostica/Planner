@@ -28,7 +28,14 @@ export async function savePlannerData(userId: string, data: PlannerData): Promis
     ],
     habit_completions: data.habitChecks[day.date] ?? [],
     nutrition: day.nutrition ?? { calories: 0, protein: 0, carbs: 0, fat: 0, sugar: 0, note: '' },
-    daily_snapshot: { plans: day.plans, todos: data.todos.filter(item => item.date === day.date) },
+    daily_snapshot: {
+      plans: day.plans,
+      todos: data.todos.filter(item => item.date === day.date),
+      sleepQuality: day.sleepQuality,
+      sleepLogged: day.sleepLogged,
+      bedtime: day.bedtime,
+      wakeTime: day.wakeTime,
+    },
   }));
   for (let index = 0; index < dailyRows.length; index += 500) {
     const { error: archiveError } = await supabase.from('daily_records').upsert(

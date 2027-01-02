@@ -61,6 +61,10 @@ export interface DayRecord {
   date: string;
   water: number;
   sleep: number;
+  sleepLogged?: boolean;
+  sleepQuality?: number;
+  bedtime?: string;
+  wakeTime?: string;
   mood: number;
   journal: string;
   plans: PlanItem[];
