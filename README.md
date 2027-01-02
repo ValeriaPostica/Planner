@@ -4,8 +4,9 @@ A calm, responsive space to plan your days, notice your habits, and keep a recor
 
 ## What is included
 
-- Daily dashboard with date navigation, time-blocked plans, to-dos, water, sleep history, nutrition totals, habits, streaks, reading progress, and a one-line journal.
-- End-of-day nutrition totals with editable daily targets and date-based history.
+- Daily dashboard with date navigation, water, sleep, screen-time tracking, habits, streaks, daily reading, and a one-line journal.
+- End-of-day nutrition totals with editable daily targets, date-based history, and optional non-tracked cheat days.
+- A dedicated Bookshelf for cover links, page progress, and date-keyed reading logs.
 - Run and workout logs, pace calculations, and running trends.
 - Draggable mind-map ideas, editable life-wheel scores and dated snapshots, and book library.
 - Year heatmap, progress summaries, and searchable-by-date journal timeline.
@@ -20,6 +21,8 @@ A calm, responsive space to plan your days, notice your habits, and keep a recor
 ```text
 src/
   App.tsx                 Main page views, interactions, and settings
+  components/
+    BookshelfPage.tsx     Book library, cover previews, and dated reading logs
   main.tsx                React entry point
   styles.css              Responsive glassmorphism design system
   types.ts                Shared strict TypeScript model
@@ -57,7 +60,7 @@ Requirements: Node.js 20+ and npm.
    npm run preview
    ```
 
-The planner starts blank: no habits, tasks, logs, books, mind-map ideas, or historical entries are preloaded. Theme and editable numeric targets have sensible defaults. Changes are saved automatically to local storage. Use **Me → Settings & appearance → Back up & restore** to export or import a JSON backup, or **Clear all data** to reset the planner after confirmation.
+The planner starts blank: no habits, logs, books, mind-map ideas, or historical entries are preloaded. Theme and editable numeric targets have sensible defaults. Changes are saved automatically to local storage. Use **Me → Settings & appearance → Back up & restore** to export or import a JSON backup, or **Clear all data** to reset the planner after confirmation.
 
 ## Supabase setup
 
@@ -103,7 +106,7 @@ The app includes `public/manifest.json`, a mobile viewport, and a fixed safe-are
 - Theme surface/accent colors, blur, corner radius, font, and targets update live and persist with planner data.
 - The default UI starts with an empty planner in local mode. Each selected date has an independent `DayRecord`; editing another date does not reset or replace previous dates.
 - Planner state is saved automatically. Download a JSON backup before switching browsers or clearing site data; import a previously exported JSON file to restore.
-- With Supabase enabled, auth-scoped `planner_state` syncs across signed-in devices. Daily snapshots and date-keyed nutrition totals are upserted to the indexed `daily_records` archive; the schema additionally supplies normalized tables for schedule items, todos, habit logs, runs, workouts, and review snapshots.
+- With Supabase enabled, auth-scoped `planner_state` syncs across signed-in devices. Date-keyed nutrition, cheat-day, screen-time, and reading-log snapshots are upserted to the indexed `daily_records` archive. The schema also supplies normalized tables for habit logs, runs, workouts, books, and review snapshots.
 
 ## Notes
 

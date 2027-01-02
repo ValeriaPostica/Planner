@@ -2,19 +2,20 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import {
   Activity, Apple, ArrowDown, ArrowRight, ArrowUpRight, BookOpen,
   Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Cloud, CloudOff,
-  Droplets, Dumbbell, Flame, Flower2, Heart, Map, Menu, Moon, MoreHorizontal,
+  Droplets, Dumbbell, Flame, Flower2, Heart, Map, Menu, Moon, MoreHorizontal, Smartphone,
   Plus, Search, Settings2, Sparkles, Star, Sun, Target, Trash2, TrendingUp,
   Trophy, Upload, X,
 } from 'lucide-react';
-import type { Book, DayRecord, Habit, MindNode, NavPage, NutritionTotals, PlanItem, PlannerData, Streak, ThemeSettings, TodoItem } from './types';
+import type { Book, DayRecord, Habit, MindNode, NavPage, NutritionTotals, PlannerData, Streak, ThemeSettings } from './types';
 import type { ChartKind, ChartPoint } from './components/PlannerChart';
+import BookshelfPage from './components/BookshelfPage';
 import { createDefaultData, localDate } from './services/defaults';
 import { clearPlannerData, loadPlannerData, savePlannerData, supabase } from './services/supabase';
 
 const PlannerChart = lazy(() => import('./components/PlannerChart'));
 const pages: Array<{ name: NavPage; icon: typeof Sun }> = [
   { name: 'Today', icon: Sun }, { name: 'Nutrition', icon: Apple }, { name: 'Sport', icon: Activity },
-  { name: 'Maps', icon: Map }, { name: 'Review', icon: TrendingUp },
+  { name: 'Maps', icon: Map }, { name: 'Review', icon: TrendingUp }, { name: 'Bookshelf', icon: BookOpen },
   { name: 'Me', icon: Heart },
 ];
 const uid = (): string => crypto.randomUUID();
@@ -27,16 +28,17 @@ const shiftDate = (key: string, amount: number): string => {
   return localDate(date);
 };
 const emptyNutrition = (): NutritionTotals => ({ calories: 0, protein: 0, carbs: 0, fat: 0, sugar: 0, note: '' });
-const emptyDay = (date: string): DayRecord => ({ date, water: 0, sleep: 0, mood: 3, journal: '', plans: [] });
+const emptyDay = (date: string): DayRecord => ({ date, water: 0, sleep: 0, screenTimeMinutes: 0, mood: 3, journal: '' });
 const getDay = (data: PlannerData, date: string): DayRecord => data.days[date] ?? emptyDay(date);
 const isPlannerData = (value: unknown): value is PlannerData =>
   typeof value === 'object' && value !== null && 'version' in value && value.version === 1 && 'days' in value;
 const normalizePlannerData = (saved: PlannerData): PlannerData => {
   const defaults = createDefaultData();
-  const legacy = saved as PlannerData & {
+  const legacy = saved as Omit<PlannerData, 'days' | 'books'> & {
     days: Record<string, DayRecord & {
       meals?: Array<{ calories: number; protein: number; carbs: number; fat: number; sugar: number }>;
     }>;
+    books?: Array<Omit<Book, 'pagesRead'> & { pagesRead?: number; currentPage?: number }>;
   };
   const days = Object.fromEntries(Object.entries(legacy.days).map(([date, record]) => {
     const migratedNutrition = record.nutrition
@@ -56,19 +58,15 @@ const normalizePlannerData = (saved: PlannerData): PlannerData => {
       water: record.water ?? 0,
       sleep: record.sleep ?? 0,
       sleepLogged: record.sleepLogged ?? (record.sleep ?? 0) > 0,
+      screenTimeMinutes: record.screenTimeMinutes ?? 0,
+      screenTimeLogged: record.screenTimeLogged ?? (record.screenTimeMinutes ?? 0) > 0,
       sleepQuality: record.sleepQuality,
       bedtime: record.bedtime,
       wakeTime: record.wakeTime,
       mood: record.mood ?? 3,
       journal: record.journal ?? '',
-      plans: (record.plans ?? []).map(item => ({
-        id: item.id,
-        title: item.title,
-        time: item.time,
-        period: item.period,
-        done: item.done,
-        color: item.color,
-      })),
+      cheatDay: record.cheatDay ?? false,
+      readingLog: record.readingLog,
       ...(migratedNutrition ? { nutrition: migratedNutrition } : {}),
     }];
   }));
@@ -79,13 +77,16 @@ const normalizePlannerData = (saved: PlannerData): PlannerData => {
     theme: { ...defaults.theme, ...saved.theme },
     themePresets: saved.themePresets ?? [],
     days,
-    todos: saved.todos ?? [],
     habits: saved.habits ?? [],
     habitChecks: saved.habitChecks ?? {},
     streaks: saved.streaks ?? [],
     runs: saved.runs ?? [],
     workouts: saved.workouts ?? [],
-    books: saved.books ?? [],
+    books: (legacy.books ?? []).map(book => ({
+      ...book,
+      pagesRead: book.pagesRead ?? book.currentPage ?? 0,
+      link: book.link ?? '',
+    })),
     areas: saved.areas ?? [],
     snapshots: saved.snapshots ?? [],
     nodes: saved.nodes ?? [],
@@ -102,13 +103,6 @@ const reorderList = <T extends { id: string }>(items: T[], id: string, direction
   [reordered[index], reordered[destination]] = [reordered[destination], reordered[index]];
   return reordered;
 };
-const reorderInGroup = <T extends { id: string }>(items: T[], id: string, direction: -1 | 1, belongs: (item: T) => boolean): T[] => {
-  const grouped = items.filter(belongs);
-  const reordered = reorderList(grouped, id, direction);
-  let index = 0;
-  return items.map(item => belongs(item) ? reordered[index++] : item);
-};
-
 function App() {
   const [data, setData] = useState<PlannerData>(() => {
     try {
@@ -129,34 +123,28 @@ function App() {
   const [syncState, setSyncState] = useState<'local' | 'saving' | 'saved' | 'error'>('local');
   const [cloudReady, setCloudReady] = useState(!supabase);
   const [mobileMenu, setMobileMenu] = useState(false);
-  const [brainDump, setBrainDump] = useState('');
-  const [dumpTarget, setDumpTarget] = useState<'plan' | 'todo'>('plan');
-  const [newPlan, setNewPlan] = useState('');
-  const [newPlanPeriod, setNewPlanPeriod] = useState<PlanItem['period']>('Morning');
-  const [newTodo, setNewTodo] = useState('');
   const [newRunDistance, setNewRunDistance] = useState('');
   const [newRunMinutes, setNewRunMinutes] = useState('');
   const [newRunType, setNewRunType] = useState('Easy');
   const [newRunNotes, setNewRunNotes] = useState('');
-  const [newBookTitle, setNewBookTitle] = useState('');
   const [newHabit, setNewHabit] = useState('');
   const [newStreak, setNewStreak] = useState('');
   const [newNode, setNewNode] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
-  const [bookFilter, setBookFilter] = useState<'All' | Book['status']>('All');
   const [heatmapYear, setHeatmapYear] = useState(new Date().getFullYear());
   const [mapScale, setMapScale] = useState(1);
   const [draggingNode, setDraggingNode] = useState<string | null>(null);
   const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
 
   const day = getDay(data, data.selectedDate);
-  const donePlans = day.plans.filter(item => item.done).length;
-  const doneTodos = data.todos.filter(item => item.date === data.selectedDate && item.done).length;
-  const completed = donePlans + doneTodos;
-  const totalItems = day.plans.length + data.todos.filter(item => item.date === data.selectedDate).length;
-  const completion = totalItems ? Math.round((completed / totalItems) * 100) : 0;
   const totals = day.nutrition ?? emptyNutrition();
+  const screenTimeMinutes = day.screenTimeMinutes ?? 0;
+  const screenTimeStatus = !day.screenTimeLogged
+    ? 'Not logged'
+    : screenTimeMinutes < data.targets.screenTimeLimitMinutes
+      ? 'Under limit'
+      : screenTimeMinutes === data.targets.screenTimeLimitMinutes ? 'At limit' : 'Over limit';
   const sleepShortfall = Math.max(0, data.targets.sleep - day.sleep);
   const sleepStatus = !day.sleepLogged
     ? 'Not logged'
@@ -299,28 +287,19 @@ function App() {
     ...current, themePresets: (current.themePresets ?? []).filter(preset => preset.name !== name),
   })), 'Theme preset deleted');
 
-  const addPlan = (title: string, period: PlanItem['period'] = 'Morning', time?: string) => {
-    const clean = title.trim();
-    if (!clean) return;
-    const item: PlanItem = { id: uid(), title: clean, time: time ?? '09:00', period, done: false, color: colorNames[day.plans.length % colorNames.length] };
-    updateDay(data.selectedDate, current => ({ ...current, plans: [...current.plans, item] }));
-    notify('Plan item added');
-  };
-  const addTodo = (title: string) => {
-    if (!title.trim()) return;
-    const item: TodoItem = { id: uid(), title: title.trim(), done: false, date: data.selectedDate };
-    setData(current => ({ ...current, todos: [item, ...current.todos] }));
-    notify('To-do added');
-  };
-  const togglePlan = (id: string) => updateDay(data.selectedDate, current => ({
-    ...current, plans: current.plans.map(item => item.id === id ? { ...item, done: !item.done } : item),
-  }));
-  const removePlan = (id: string) => updateDay(data.selectedDate, current => ({
-    ...current, plans: current.plans.filter(plan => plan.id !== id),
-  }));
-  const updateNutrition = (key: keyof NutritionTotals, value: number | string) => updateDay(data.selectedDate, current => ({
+  const updateNutrition = (key: keyof NutritionTotals, value: number | string) => updateDay(data.selectedDate, current => current.cheatDay ? current : ({
     ...current,
     nutrition: { ...emptyNutrition(), ...current.nutrition, [key]: value },
+  }));
+  const toggleCheatDay = () => {
+    const enabled = !day.cheatDay;
+    updateDay(data.selectedDate, current => ({ ...current, cheatDay: enabled }));
+    notify(enabled ? 'Cheat day enabled — no nutrition tracking today.' : 'Nutrition tracking is back on.');
+  };
+  const updateScreenTime = (minutes: number) => updateDay(data.selectedDate, current => ({
+    ...current,
+    screenTimeMinutes: Math.max(0, Math.min(1440, Math.round(minutes / 15) * 15)),
+    screenTimeLogged: true,
   }));
   const updateSleep = (value: number) => updateDay(data.selectedDate, current => ({
     ...current,
@@ -416,21 +395,51 @@ function App() {
       notify('Workout updated');
     }
   };
-  const addBook = (event: FormEvent) => {
-    event.preventDefault();
-    if (!newBookTitle.trim()) return;
-    const book: Book = { id: uid(), title: newBookTitle.trim(), author: 'Add author', pages: 250, currentPage: 0, status: 'To Read', rating: 0 };
-    setData(current => ({ ...current, books: [book, ...current.books] }));
-    setNewBookTitle('');
-    notify('Book added');
-  };
-  const editBook = (book: Book) => {
-    const title = window.prompt('Book title', book.title);
-    if (!title?.trim()) return;
-    const author = window.prompt('Author', book.author);
-    if (author === null) return;
-    setData(current => ({ ...current, books: current.books.map(item => item.id === book.id ? { ...item, title: title.trim(), author: author.trim() } : item) }));
-    notify('Book updated');
+  const saveBook = (book: Book) => setData(current => ({
+    ...current,
+    books: current.books.some(item => item.id === book.id)
+      ? current.books.map(item => item.id === book.id ? book : item)
+      : [book, ...current.books],
+  }));
+  const removeBook = (book: Book) => confirmChange(`Remove "${book.title}" from your bookshelf?`, () => setData(current => ({
+    ...current, books: current.books.filter(item => item.id !== book.id),
+  })), 'Book removed');
+  const logReading = (bookId: string, pages: number) => {
+    const book = data.books.find(item => item.id === bookId);
+    if (!book) {
+      notify('Choose a book that is still on your bookshelf.');
+      return;
+    }
+    const existing = day.readingLog;
+    const sameBook = existing?.bookId === bookId;
+    const newTotal = book.pagesRead - (sameBook ? existing?.pages ?? 0 : 0) + pages;
+    if (newTotal > book.pages) {
+      const remaining = Math.max(0, book.pages - book.pagesRead + (sameBook ? existing?.pages ?? 0 : 0));
+      notify(`Only ${remaining} pages remain in "${book.title}".`);
+      return;
+    }
+    setData(current => ({
+      ...current,
+      books: current.books.map(item => {
+        if (item.id === existing?.bookId && item.id !== bookId) {
+          const pagesRead = Math.max(0, item.pagesRead - (existing?.pages ?? 0));
+          return { ...item, pagesRead, status: item.status === 'Finished' && pagesRead < item.pages ? 'Reading' : item.status };
+        }
+        if (item.id === bookId) {
+          const pagesRead = newTotal;
+          return { ...item, pagesRead, status: pagesRead >= item.pages ? 'Finished' : item.status === 'Finished' ? 'Reading' : item.status };
+        }
+        return item;
+      }),
+      days: {
+        ...current.days,
+        [current.selectedDate]: {
+          ...getDay(current, current.selectedDate),
+          readingLog: { bookId, bookTitle: book.title, pages },
+        },
+      },
+    }));
+    notify(`${pages} page${pages === 1 ? '' : 's'} logged for ${book.title}.`);
   };
   const addNode = (event: FormEvent) => {
     event.preventDefault();
@@ -499,7 +508,6 @@ function App() {
       if (cloudUser) await clearPlannerData(cloudUser.id);
       setData(createDefaultData());
       setPage('Today');
-      setBookFilter('All');
       notify('All planner data cleared');
     } catch (error) {
       notify(error instanceof Error ? `Could not clear planner data: ${error.message}` : 'Could not clear planner data.');
@@ -530,14 +538,34 @@ function App() {
       const date = new Date(weekStart);
       date.setDate(weekStart.getDate() + index);
       const key = localDate(date);
+      const record = getDay(data, key);
       return {
         day: weekdayLabels[date.getDay()],
-        hours: getDay(data, key).sleep,
+        hours: record.sleep,
+        logged: record.sleepLogged,
         target: data.targets.sleep,
         today: key === todayKey(),
       };
     });
   }, [data.days, data.selectedDate, data.targets.sleep]);
+  const screenTimeChart = useMemo(() => {
+    const weekStart = new Date(`${data.selectedDate}T12:00:00`);
+    weekStart.setDate(weekStart.getDate() - ((weekStart.getDay() + 6) % 7));
+    const weekdayLabels = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+    return Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(weekStart);
+      date.setDate(weekStart.getDate() + index);
+      const key = localDate(date);
+      const record = getDay(data, key);
+      return {
+        day: weekdayLabels[date.getDay()],
+        minutes: record.screenTimeMinutes ?? 0,
+        logged: record.screenTimeLogged ?? false,
+        target: data.targets.screenTimeLimitMinutes,
+        today: key === todayKey(),
+      };
+    });
+  }, [data.days, data.selectedDate, data.targets.screenTimeLimitMinutes]);
   const monthlyRunChart = useMemo(() => Array.from({ length: 6 }, (_, index) => {
     const date = new Date();
     date.setMonth(date.getMonth() - (5 - index), 1);
@@ -547,7 +575,7 @@ function App() {
   const reviewMonthlyChart = useMemo(() => Array.from({ length: 12 }, (_, monthIndex) => {
     const monthKey = `${heatmapYear}-${String(monthIndex + 1).padStart(2, '0')}`;
     const records = Object.values(data.days).filter(record => record.date.startsWith(monthKey));
-    const loggedNutrition = records.filter(record => record.nutrition);
+    const loggedNutrition = records.filter(record => record.nutrition && !record.cheatDay);
     const total = loggedNutrition.reduce((sum, record) => ({
       calories: sum.calories + (record.nutrition?.calories ?? 0),
       protein: sum.protein + (record.nutrition?.protein ?? 0),
@@ -560,8 +588,18 @@ function App() {
       waterRate: records.length ? records.filter(record => record.water >= data.targets.water).length / records.length * 100 : 0,
     };
   }), [data.days, data.targets.water, heatmapYear]);
+  const reviewScreenTimeChart = useMemo(() => Array.from({ length: 12 }, (_, monthIndex) => {
+    const monthKey = `${heatmapYear}-${String(monthIndex + 1).padStart(2, '0')}`;
+    const records = Object.values(data.days).filter(record => record.date.startsWith(monthKey) && record.screenTimeLogged);
+    return {
+      month: new Date(heatmapYear, monthIndex, 1).toLocaleDateString(undefined, { month: 'short' }),
+      minutes: records.length ? records.reduce((sum, record) => sum + record.screenTimeMinutes, 0) / records.length : 0,
+      logged: records.length > 0,
+      target: data.targets.screenTimeLimitMinutes,
+    };
+  }), [data.days, data.targets.screenTimeLimitMinutes, heatmapYear]);
   const reviewRecords = Object.values(data.days).filter(record => record.date.startsWith(`${heatmapYear}-`));
-  const reviewNutritionRecords = reviewRecords.filter(record => record.nutrition);
+  const reviewNutritionRecords = reviewRecords.filter(record => record.nutrition && !record.cheatDay);
   const averageSleep = reviewRecords.length ? reviewRecords.reduce((sum, record) => sum + record.sleep, 0) / reviewRecords.length : 0;
   const averageCalories = reviewNutritionRecords.length
     ? reviewNutritionRecords.reduce((sum, record) => sum + (record.nutrition?.calories ?? 0), 0) / reviewNutritionRecords.length
@@ -569,6 +607,11 @@ function App() {
   const averageProtein = reviewNutritionRecords.length
     ? reviewNutritionRecords.reduce((sum, record) => sum + (record.nutrition?.protein ?? 0), 0) / reviewNutritionRecords.length
     : 0;
+  const reviewScreenTimeRecords = reviewRecords.filter(record => record.screenTimeLogged);
+  const averageScreenTime = reviewScreenTimeRecords.length
+    ? reviewScreenTimeRecords.reduce((sum, record) => sum + record.screenTimeMinutes, 0) / reviewScreenTimeRecords.length
+    : 0;
+  const cheatDayCount = reviewRecords.filter(record => record.cheatDay).length;
   const waterRate = reviewRecords.length
     ? Math.round(reviewRecords.filter(record => record.water >= data.targets.water).length / reviewRecords.length * 100)
     : 0;
@@ -643,74 +686,10 @@ function App() {
               </div>
               <div className="heading-right">
                 <div className="countdown-chip"><span className="countdown-icon"><Sparkles size={15} /></span><span><b>{countdownDays}</b> days to {data.targets.countdownTitle}</span></div>
-                <div className="completion-ring" style={{ background: `conic-gradient(var(--accent-primary) ${completion * 3.6}deg, #ffffff12 0deg)` }}>
-                  <div><strong>{completion}%</strong><span>day done</span></div>
-                </div>
               </div>
             </div>
 
-            <div className="dashboard-grid">
-              <div className="column-main">
-                <article className="card plan-card">
-                  <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot" /> YOUR DAY</div><h2>Today's plan</h2></div></div>
-                  {(['Morning', 'Afternoon', 'Evening'] as const).map(period => {
-                    const items = day.plans.filter(item => item.period === period).sort((a, b) => a.time.localeCompare(b.time));
-                    return <div className="time-group" key={period}>
-                      <div className="time-label">{period}<span>{items.length ? `${items.length} ${items.length === 1 ? 'thing' : 'things'}` : 'Open space'}</span></div>
-                      {items.map(item => <div className={`plan-row ${item.done ? 'is-done' : ''}`} key={item.id}>
-                        <button className={`check-circle ${item.done ? 'checked' : ''}`} onClick={() => togglePlan(item.id)} aria-label={`${item.done ? 'Mark incomplete' : 'Complete'} ${item.title}`}>{item.done && <Check size={12} />}</button>
-                        <span className="plan-time">{item.time}</span><span className="plan-color" style={{ background: item.color }} />
-                        <button className="plan-title" onClick={() => {
-                          const title = window.prompt('Edit this plan item', item.title);
-                          if (title?.trim()) {
-                            updateDay(data.selectedDate, current => ({ ...current, plans: current.plans.map(plan => plan.id === item.id ? { ...plan, title: title.trim() } : plan) }));
-                            notify('Plan item updated');
-                          }
-                        }}>{item.title}</button>
-                        <button className="row-delete" aria-label={`Delete ${item.title}`} onClick={() => confirmChange(`Delete "${item.title}"?`, () => removePlan(item.id), 'Plan item deleted')}><Trash2 size={14} /></button>
-                      </div>)}
-                    </div>;
-                  })}
-                  <form className="inline-add" onSubmit={event => { event.preventDefault(); addPlan(newPlan, newPlanPeriod); setNewPlan(''); }}>
-                    <Plus size={16} /><input value={newPlan} onChange={event => setNewPlan(event.target.value)} placeholder="Add a little something..." aria-label="New plan item" />
-                  <select value={newPlanPeriod} onChange={event => setNewPlanPeriod(event.target.value as PlanItem['period'])} aria-label="Time of day"><option>Morning</option><option>Afternoon</option><option>Evening</option></select>
-                    <button className="add-submit" type="submit" disabled={!newPlan.trim()}>Add</button>
-                  </form>
-                </article>
-
-                <article className="card brain-card">
-                  <div className="brain-symbol"><Sparkles size={18} /></div>
-                  <div className="brain-content">
-                    <div className="card-heading compact"><div><h3>Clear your head</h3><p>Get it out of your mind, then make it part of your plan.</p></div><span className="soft-badge">BRAIN DUMP</span></div>
-                    <textarea value={brainDump} onChange={event => setBrainDump(event.target.value)} placeholder="That thing you keep remembering..."></textarea>
-                    <div className="brain-footer"><select value={dumpTarget} onChange={event => setDumpTarget(event.target.value as 'plan' | 'todo')} aria-label="Convert notes to"><option value="plan">Today's plan</option><option value="todo">To-do list</option></select><button className="button-primary small" disabled={!brainDump.trim()} onClick={() => {
-                      const lines = brainDump.split('\n').map(line => line.trim()).filter(Boolean);
-                      lines.forEach(line => dumpTarget === 'plan' ? addPlan(line) : addTodo(line));
-                      setBrainDump('');
-                      if (lines.length) notify(`${lines.length} note${lines.length === 1 ? '' : 's'} added to ${dumpTarget === 'plan' ? 'your plan' : 'your list'}`);
-                    }}>Turn into {dumpTarget === 'plan' ? 'plan' : 'to-dos'} <ArrowRight size={14} /></button></div>
-                  </div>
-                </article>
-
-                <article className="card todo-card">
-                  <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot amber" /> LOOSE ENDS</div><h2>The list</h2></div><span className="count-pill">{data.todos.filter(item => item.date === data.selectedDate && !item.done).length} left</span></div>
-                  <form className="inline-add todo-add" onSubmit={event => { event.preventDefault(); addTodo(newTodo); setNewTodo(''); }}>
-                    <Plus size={16} /><input value={newTodo} onChange={event => setNewTodo(event.target.value)} placeholder="Add something to remember..." aria-label="New to-do" />
-                    <button className="icon-button" disabled={!newTodo.trim()} aria-label="Add to-do"><ArrowRight size={17} /></button>
-                  </form>
-                  <div className="todo-items">
-                    {data.todos.filter(item => item.date === data.selectedDate).map(item => <div className={`todo-row ${item.done ? 'is-done' : ''}`} key={item.id}>
-                      <button className={`check-circle ${item.done ? 'checked' : ''}`} onClick={() => setData(current => ({ ...current, todos: current.todos.map(todo => todo.id === item.id ? { ...todo, done: !todo.done } : todo) }))} aria-label={item.done ? 'Undo complete' : 'Complete to-do'}>{item.done && <Check size={12} />}</button>
-                      <button className="todo-title" onClick={() => { const title = window.prompt('Edit to-do', item.title); if (title?.trim()) { setData(current => ({ ...current, todos: current.todos.map(todo => todo.id === item.id ? { ...todo, title: title.trim() } : todo) })); notify('To-do updated'); } }}>{item.title}</button>
-                      <ReorderButtons label={item.title} onMove={direction => setData(current => ({ ...current, todos: reorderInGroup(current.todos, item.id, direction, todo => todo.date === current.selectedDate) }))} />
-                      <button className="row-delete" aria-label={`Delete ${item.title}`} onClick={() => confirmChange('Delete this to-do?', () => setData(current => ({ ...current, todos: current.todos.filter(todo => todo.id !== item.id) })), 'To-do deleted')}><X size={15} /></button>
-                    </div>)}
-                    {!data.todos.some(item => item.date === data.selectedDate) && <div className="empty-note">No tasks yet — add your first one above.</div>}
-                  </div>
-                </article>
-              </div>
-
-              <div className="column-side">
+            <div className="daily-input-grid">
                 <article className="card water-card">
                   <div className="card-heading compact"><div><div className="eyebrow"><span className="eyebrow-dot blue" /> LITTLE REFRESH</div><h3>Water</h3></div><Droplets size={18} className="muted-icon" /></div>
                   <div className="water-count"><strong>{day.water}</strong><span>/ {data.targets.water} glasses</span></div>
@@ -749,9 +728,27 @@ function App() {
                   <div className="chart-wrap sleep-chart"><ChartView kind="sleep" data={sleepChart} /></div>
                 </article>
 
+                <article className="card screen-time-card">
+                  <div className="card-heading compact"><div><div className="eyebrow"><span className="eyebrow-dot blue" /> PHONE HABITS</div><h3>Screen time</h3></div><Smartphone size={18} className="muted-icon" /></div>
+                  <div className="screen-time-overview">
+                    <strong>{day.screenTimeLogged ? <>{Math.floor(screenTimeMinutes / 60)}<small>h</small> {screenTimeMinutes % 60 ? <>{screenTimeMinutes % 60}<small>m</small></> : null}</> : '—'}</strong>
+                    <span className={`screen-time-status ${!day.screenTimeLogged ? 'neutral' : screenTimeMinutes > data.targets.screenTimeLimitMinutes ? 'over' : 'under'}`}>{screenTimeStatus}</span>
+                  </div>
+                  <div className="screen-time-stepper">
+                    <button className="button-secondary" onClick={() => updateScreenTime(screenTimeMinutes - 15)} aria-label="Subtract 15 minutes of screen time" disabled={screenTimeMinutes <= 0}>−</button>
+                    <span>Daily limit {Math.floor(data.targets.screenTimeLimitMinutes / 60)}h {data.targets.screenTimeLimitMinutes % 60 ? `${data.targets.screenTimeLimitMinutes % 60}m` : ''}</span>
+                    <button className="button-secondary" onClick={() => updateScreenTime(screenTimeMinutes + 15)} aria-label="Add 15 minutes of screen time" disabled={screenTimeMinutes >= 1440}>+</button>
+                  </div>
+                  <label className="sleep-range-label"><span>Time today</span><span>0–24h</span></label>
+                  <input className="screen-time-slider" type="range" min="0" max="1440" step="15" value={screenTimeMinutes} style={{ '--screen-time-progress': `${screenTimeMinutes / 1440 * 100}%` } as CSSProperties} aria-label="Daily screen time, zero to twenty-four hours" onChange={event => updateScreenTime(Number(event.target.value))} />
+                  <div className="chart-wrap screen-time-chart"><ChartView kind="screen-time" data={screenTimeChart} /></div>
+                </article>
+
                 <article className="card nutrition-mini">
                   <div className="card-heading compact"><div><div className="eyebrow"><span className="eyebrow-dot peach" /> NOURISH</div><h3>Today's nutrition</h3></div><button className="icon-button tiny" aria-label="Open nutrition" onClick={() => setPage('Nutrition')}><ArrowUpRight size={16} /></button></div>
-                  <div className="macro-list">
+                  {day.cheatDay
+                    ? <div className="cheat-day-message"><span className="cheat-day-badge">Cheat day — no tracking today</span><p>Enjoy the day without the numbers.</p></div>
+                    : <div className="macro-list">
                     {([
                       ['Calories', totals.calories, data.targets.calories, 'kcal', 'var(--accent-secondary)'],
                       ['Protein', totals.protein, data.targets.protein, 'g', 'var(--accent-primary)'],
@@ -761,10 +758,10 @@ function App() {
                     ] as const).map(([label, amount, target, unit, color]) => <div className="macro-row" key={label}>
                       <div><span>{label}</span><span>{amount}<small> / {target} {unit}</small></span></div><div className="progress-track"><span style={{ width: `${Math.min(100, (amount / target) * 100)}%`, background: color }} /></div>
                     </div>)}
-                  </div>
+                  </div>}
+                  <button className={`cheat-day-toggle ${day.cheatDay ? 'active' : ''}`} aria-pressed={Boolean(day.cheatDay)} onClick={toggleCheatDay}>{day.cheatDay ? <Check size={14} /> : <Sparkles size={14} />}{day.cheatDay ? 'Cheat day on' : 'Cheat day'}</button>
                   <button className="button-secondary full-button" onClick={() => setPage('Nutrition')}><ArrowUpRight size={15} /> View daily totals</button>
                 </article>
-              </div>
             </div>
 
             <div className="lower-grid">
@@ -805,13 +802,11 @@ function App() {
                 {!data.streaks.length && <div className="empty-note">No streaks yet — create one when you're ready.</div>}
                 <form className="small-add-form" onSubmit={event => { event.preventDefault(); addStreak(); }}><Plus size={14} /><input value={newStreak} onChange={event => setNewStreak(event.target.value)} placeholder="Add a streak" aria-label="Add a streak" /><button aria-label="Save streak"><ArrowRight size={15} /></button></form>
               </article>
-              <article className="card reading-card">
-                <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot amber" /> A LITTLE ESCAPE</div><h2>Reading</h2></div><BookOpen size={18} className="muted-icon" /></div>
-                {data.books.find(book => book.status === 'Reading') ? (() => {
-                  const book = data.books.find(entry => entry.status === 'Reading')!;
-                  return <><div className="book-mini"><div className="book-cover"><BookOpen size={23} /></div><div><strong>{book.title}</strong><span>{book.author}</span><div className="book-page"><span>{book.currentPage} / {book.pages} pages</span><b>{Math.round(book.currentPage / book.pages * 100)}%</b></div></div></div><div className="progress-track book-progress"><span style={{ width: `${Math.min(100, book.currentPage / book.pages * 100)}%` }} /></div><button className="book-update" onClick={() => { setData(current => ({ ...current, books: current.books.map(entry => entry.id === book.id ? { ...entry, currentPage: Math.min(entry.pages, entry.currentPage + 10), status: entry.currentPage + 10 >= entry.pages ? 'Finished' : 'Reading' } : entry) })); notify('Reading progress updated'); }}>+ Read 10 pages <ArrowRight size={14} /></button></>;
-                })() : <div className="empty-note">No book in progress yet. Add one from Me → Bookshelf.</div>}
-                <div className="journal-input"><span>ONE LINE A DAY</span><input value={day.journal} onChange={event => updateDay(data.selectedDate, current => ({ ...current, journal: event.target.value }))} placeholder="What would you like to remember?" aria-label="One line a day journal" maxLength={180} /><label className="mood-control"><span>Today's mood</span><input type="range" min="1" max="5" value={day.mood} aria-label="Today's mood, one to five" onChange={event => updateDay(data.selectedDate, current => ({ ...current, mood: Number(event.target.value) }))} /><b>{['', '🌧️', '☁️', '🌤️', '☀️', '✨'][day.mood]}</b></label></div>
+              <ReadingQuickCard date={data.selectedDate} books={data.books} readingLog={day.readingLog} onLog={logReading} onOpenBookshelf={() => setPage('Bookshelf')} />
+              <article className="card journal-card">
+                <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot amber" /> ONE LINE A DAY</div><h2>A small note to yourself</h2></div><Sparkles size={17} className="muted-icon" /></div>
+                <input value={day.journal} onChange={event => updateDay(data.selectedDate, current => ({ ...current, journal: event.target.value }))} placeholder="What would you like to remember?" aria-label="One line a day journal" maxLength={180} />
+                <label className="mood-control"><span>Today's mood</span><input type="range" min="1" max="5" value={day.mood} aria-label="Today's mood, one to five" onChange={event => updateDay(data.selectedDate, current => ({ ...current, mood: Number(event.target.value) }))} /><b>{['', '🌧️', '☁️', '🌤️', '☀️', '✨'][day.mood]}</b></label>
               </article>
             </div>
           </section>}
@@ -820,20 +815,24 @@ function App() {
             <PageTitle eyebrow="END-OF-DAY CHECK-IN" title="Daily nutrition totals." subtitle={`Enter your totals for ${formatDate(data.selectedDate, { month: 'long', day: 'numeric' })}. Changes save automatically.`} />
             <div className="toolbar-card card"><label className="date-label">DAY <input type="date" value={data.selectedDate} onChange={event => { if (event.target.value) setData(current => ({ ...current, selectedDate: event.target.value })); }} /></label></div>
             <article className="card daily-nutrition-card">
-              <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot peach" /> DAILY TOTALS</div><h2>{formatDate(data.selectedDate, { month: 'long', day: 'numeric', year: 'numeric' })}</h2></div><span className="soft-badge">SAVES AUTOMATICALLY</span></div>
-              <div className="daily-nutrition-fields">
-                {nutritionFields.map(([label, key, unit, color]) => {
-                  const target = data.targets[key];
-                  const amount = totals[key];
-                  const maximum = key === 'calories' ? 10000 : 1000;
-                  return <label className="daily-nutrition-field" key={key}>
-                    <span>{label} <small>{unit}</small></span>
-                    <div className="daily-nutrition-input"><input type="number" min="0" max={maximum} step={key === 'calories' ? '1' : '0.1'} value={amount} aria-label={`${label} total`} onChange={event => updateNutrition(key, Number.isFinite(event.target.valueAsNumber) ? Math.min(maximum, Math.max(0, event.target.valueAsNumber)) : 0)} /><small>{unit}</small></div>
-                    <div className="daily-nutrition-progress"><div><span>{amount} / {target} {unit}</span><b>{target ? Math.round(amount / target * 100) : 0}%</b></div><div className="progress-track"><span style={{ width: `${Math.min(100, target ? amount / target * 100 : 0)}%`, background: color }} /></div></div>
-                  </label>;
-                })}
-              </div>
-              <label className="daily-nutrition-note">Note <textarea value={totals.note} maxLength={240} placeholder="A short note about the day (optional)" onChange={event => updateNutrition('note', event.target.value)} /></label>
+              <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot peach" /> DAILY TOTALS</div><h2>{formatDate(data.selectedDate, { month: 'long', day: 'numeric', year: 'numeric' })}</h2></div><div className="nutrition-heading-actions"><span className="soft-badge">SAVES AUTOMATICALLY</span><button className={`cheat-day-toggle ${day.cheatDay ? 'active' : ''}`} aria-pressed={Boolean(day.cheatDay)} onClick={toggleCheatDay}>{day.cheatDay ? <Check size={14} /> : <Sparkles size={14} />}{day.cheatDay ? 'Cheat day on' : 'Cheat day'}</button></div></div>
+              {day.cheatDay
+                ? <div className="cheat-day-message nutrition-cheat-message"><span className="cheat-day-badge">Cheat day — no tracking today</span><p>Enjoy the day without entering calories or macros. Your other daily notes remain saved.</p></div>
+                : <>
+                  <div className="daily-nutrition-fields">
+                    {nutritionFields.map(([label, key, unit, color]) => {
+                      const target = data.targets[key];
+                      const amount = totals[key];
+                      const maximum = key === 'calories' ? 10000 : 1000;
+                      return <label className="daily-nutrition-field" key={key}>
+                        <span>{label} <small>{unit}</small></span>
+                        <div className="daily-nutrition-input"><input type="number" min="0" max={maximum} step={key === 'calories' ? '1' : '0.1'} value={amount} aria-label={`${label} total`} onChange={event => updateNutrition(key, Number.isFinite(event.target.valueAsNumber) ? Math.min(maximum, Math.max(0, event.target.valueAsNumber)) : 0)} /><small>{unit}</small></div>
+                        <div className="daily-nutrition-progress"><div><span>{amount} / {target} {unit}</span><b>{target ? Math.round(amount / target * 100) : 0}%</b></div><div className="progress-track"><span style={{ width: `${Math.min(100, target ? amount / target * 100 : 0)}%`, background: color }} /></div></div>
+                      </label>;
+                    })}
+                  </div>
+                  <label className="daily-nutrition-note">Note <textarea value={totals.note} maxLength={240} placeholder="A short note about the day (optional)" onChange={event => updateNutrition('note', event.target.value)} /></label>
+                </>}
             </article>
           </section>}
 
@@ -907,6 +906,7 @@ function App() {
               <article className="card review-stat"><div className="eyebrow">BOOKS FINISHED</div><strong>{data.books.filter(book => book.status === 'Finished').length}<small> / {data.targets.yearlyBooks}</small></strong><span>stories and ideas collected</span><div className="stat-decoration">◉</div></article>
               <article className="card review-stat"><div className="eyebrow">WORKOUTS LOGGED</div><strong>{data.workouts.filter(workout => workout.date.startsWith(`${heatmapYear}-`)).length}</strong><span>sessions to celebrate</span><div className="stat-decoration">✦</div></article>
               <article className="card review-stat"><div className="eyebrow">LONGEST STREAK</div><strong>{longestStreak}<small> days</small></strong><span>your best run of showing up</span><div className="stat-decoration">✧</div></article>
+              <article className="card review-stat"><div className="eyebrow">CHEAT DAYS</div><strong>{cheatDayCount}</strong><span>no nutrition tracking needed</span><div className="stat-decoration">☼</div></article>
             </div>
             <div className="review-layout">
               <article className="card heatmap-card"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot lilac" /> YOUR YEAR, AT A GLANCE</div><h2>Days that made a difference</h2></div><select value={heatmapYear} onChange={event => setHeatmapYear(Number(event.target.value))} aria-label="Heatmap year">{[2025, 2026, 2027].map(year => <option value={year} key={year}>{year}</option>)}</select></div>
@@ -915,8 +915,8 @@ function App() {
                   date.setDate(date.getDate() + index - new Date(heatmapYear, 0, 1).getDay());
                   const key = localDate(date);
                   const record = data.days[key];
-                  const intensity = record ? Math.min(4, Math.max(1, Math.round(record.plans.filter(item => item.done).length + (record.journal ? 1 : 0) + (record.water >= data.targets.water ? 1 : 0)))) : 0;
-                  return <button key={index} className={`heat-day intensity-${intensity}`} title={`${formatDate(key)}${record ? ` · ${record.plans.filter(item => item.done).length} plans complete` : ''}`} onClick={() => { if (record) { setData(current => ({ ...current, selectedDate: key })); setPage('Today'); } }} />;
+                  const intensity = record ? Math.min(4, Math.max(1, Number(Boolean(record.journal)) + Number(Boolean(record.sleepLogged)) + Number(Boolean(record.screenTimeLogged)) + Number(Boolean(record.nutrition)) + Number((data.habitChecks[key] ?? []).length > 0) + Number(record.water >= data.targets.water))) : 0;
+                  return <button key={index} className={`heat-day intensity-${intensity} ${record?.cheatDay ? 'cheat-day-marker' : ''}`} title={`${formatDate(key)}${record?.cheatDay ? ' · Cheat day — no nutrition tracking' : record ? ' · Planner activity recorded' : ''}`} onClick={() => { if (record) { setData(current => ({ ...current, selectedDate: key })); setPage('Today'); } }} />;
                 })}</div></div>
                 <div className="heatmap-legend"><span>Less</span>{[0, 1, 2, 3, 4].map(level => <i className={`intensity-${level}`} key={level} />)}<span>More</span><small>Choose a day to revisit it</small></div>
               </article>
@@ -929,11 +929,15 @@ function App() {
               <article className="card"><span>AVG. SLEEP</span><strong>{averageSleep.toFixed(1)}<small> hrs</small></strong></article>
               <article className="card"><span>AVG. CALORIES</span><strong>{Math.round(averageCalories).toLocaleString()}<small> kcal</small></strong></article>
               <article className="card"><span>AVG. PROTEIN</span><strong>{Math.round(averageProtein)}<small> g</small></strong></article>
+              <article className="card"><span>AVG. SCREEN TIME</span><strong>{Math.floor(averageScreenTime / 60)}<small>h</small> {Math.round(averageScreenTime % 60)}<small>m</small></strong></article>
               <article className="card"><span>WATER GOAL HIT</span><strong>{waterRate}<small>%</small></strong></article>
               <article className="card"><span>HABIT CONSISTENCY</span><strong>{habitConsistency}<small>%</small></strong></article>
             </div>
             <article className="card nutrition-trend-card"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot peach" /> FUEL & REST, OVER TIME</div><h2>Monthly averages · {heatmapYear}</h2></div><span className="soft-badge">BASED ON LOGGED DAYS</span></div>
               <div className="chart-wrap nutrition-trend-chart"><ChartView kind="nutrition" data={reviewMonthlyChart} /></div>
+            </article>
+            <article className="card nutrition-trend-card screen-time-review-card"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot blue" /> PHONE HABITS</div><h2>Monthly screen time · {heatmapYear}</h2></div><span className="soft-badge">DAILY AVERAGE · LOGGED DAYS</span></div>
+              <div className="chart-wrap nutrition-trend-chart"><ChartView kind="review-screen-time" data={reviewScreenTimeChart} /></div>
             </article>
             <div className="card journal-timeline"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot amber" /> NOTES TO YOURSELF</div><h2>One line at a time</h2></div><span className="count-pill">{Object.values(data.days).filter(record => record.journal.trim()).length} memories</span></div>
               {Object.values(data.days).filter(record => record.journal.trim()).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 20).map(record => <button className="timeline-row" key={record.date} onClick={() => { setData(current => ({ ...current, selectedDate: record.date })); setPage('Today'); }}><span className="timeline-date">{formatDate(record.date, { month: 'short', day: 'numeric' })}</span><span className="timeline-copy">{record.journal}</span><ArrowUpRight size={14} /></button>)}
@@ -941,9 +945,20 @@ function App() {
             </div>
           </section>}
 
+          {page === 'Bookshelf' && <BookshelfPage
+            books={data.books}
+            date={data.selectedDate}
+            readingLog={day.readingLog}
+            onDateChange={date => setData(current => ({ ...current, selectedDate: date }))}
+            onSave={saveBook}
+            onDelete={removeBook}
+            onLogPages={logReading}
+            notify={notify}
+          />}
+
           {page === 'Me' && <section>
             <PageTitle eyebrow="THE PERSON BEHIND THE PLANS" title="A little more you." subtitle="Check in with the big picture, one small adjustment at a time." />
-            <div className="me-tabs"><button className="me-tab active" onClick={() => document.getElementById('life-wheel-section')?.scrollIntoView({ behavior: 'smooth' })}><Heart size={15} /> Life wheel</button><button className="me-tab" onClick={() => document.getElementById('bookshelf-section')?.scrollIntoView({ behavior: 'smooth' })}><BookOpen size={15} /> Bookshelf</button><button className="me-tab" onClick={() => document.getElementById('settings-area')?.scrollIntoView({ behavior: 'smooth' })}><Settings2 size={15} /> Settings</button></div>
+            <div className="me-tabs"><button className="me-tab active" onClick={() => document.getElementById('life-wheel-section')?.scrollIntoView({ behavior: 'smooth' })}><Heart size={15} /> Life wheel</button><button className="me-tab" onClick={() => document.getElementById('settings-area')?.scrollIntoView({ behavior: 'smooth' })}><Settings2 size={15} /> Settings</button></div>
             <div className="me-layout">
               <article className="card wheel-card" id="life-wheel-section"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot lilac" /> THE WHOLE PICTURE</div><h2>Life wheel</h2></div>              <button className="icon-button tiny" aria-label="Save wheel snapshot" disabled={!data.areas.length} onClick={saveLifeSnapshot}><Upload size={15} /></button></div>
                 <p className="section-description">Not a grade — just a snapshot of how things feel today.</p>
@@ -958,25 +973,6 @@ function App() {
                 <article className="card life-areas-card">                <div className="card-heading"><div><div className="eyebrow">HOW DOES IT FEEL?</div><h3>Your life areas</h3></div><button className="icon-button tiny" aria-label="Add life area" onClick={addLifeArea}><Plus size={16} /></button></div>
                   {data.areas.map(area => <div className="area-row" key={area.id}><span className="area-dot" style={{ background: area.color }} /><button className="area-name" onClick={() => { const name = window.prompt('Edit life area', area.name); if (name?.trim()) { setData(current => ({ ...current, areas: current.areas.map(item => item.id === area.id ? { ...item, name: name.trim() } : item) })); notify('Life area updated'); } }}>{area.name}</button><input type="range" min="1" max="10" value={area.score} aria-label={`${area.name} score`} onChange={event => setData(current => ({ ...current, areas: current.areas.map(item => item.id === area.id ? { ...item, score: Number(event.target.value) } : item) }))} /><input className="mini-color" type="color" value={area.color} aria-label={`${area.name} color`} onChange={event => setData(current => ({ ...current, areas: current.areas.map(item => item.id === area.id ? { ...item, color: event.target.value } : item) }))} /><b>{area.score}</b><ReorderButtons label={area.name} onMove={direction => setData(current => ({ ...current, areas: reorderList(current.areas, area.id, direction) }))} /><button className="row-delete" aria-label={`Delete life area ${area.name}`} onClick={() => confirmChange(`Delete life area "${area.name}"?`, () => setData(current => ({ ...current, areas: current.areas.filter(item => item.id !== area.id) })), 'Life area deleted')}><X size={14} /></button></div>)}
                   {!data.areas.length && <div className="empty-note">No categories yet — add a life area above.</div>}
-                </article>
-                <article className="card bookshelf-card" id="bookshelf-section"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot amber" /> STORIES YOU'RE KEEPING</div><h3>Your bookshelf</h3></div><span className="count-pill">{data.books.length} books</span></div>
-                  <div className="book-filters">{(['All', 'To Read', 'Reading', 'Finished'] as const).map(filter => <button key={filter} className={bookFilter === filter ? 'selected' : ''} onClick={() => setBookFilter(filter)}>{filter}</button>)}</div>
-                  {data.books.filter(book => bookFilter === 'All' || book.status === bookFilter).map(book => <div className="library-book" key={book.id}>
-                    <div className="book-spine" style={{ background: colorNames[data.books.indexOf(book) % colorNames.length] }}><BookOpen size={17} /></div>
-                    <div className="library-book-main">
-                      <button className="book-edit" onClick={() => editBook(book)}>{book.title} <span>· {book.author}</span></button>
-                      <div className="library-book-controls">
-                        <select aria-label={`${book.title} reading status`} value={book.status} onChange={event => { setData(current => ({ ...current, books: current.books.map(item => item.id === book.id ? { ...item, status: event.target.value as Book['status'] } : item) })); notify('Book status updated'); }}><option>To Read</option><option>Reading</option><option>Finished</option></select>
-                        <span>{book.currentPage}/{book.pages} pages</span>
-                        <select aria-label={`${book.title} rating`} value={book.rating} onChange={event => { setData(current => ({ ...current, books: current.books.map(item => item.id === book.id ? { ...item, rating: Number(event.target.value) } : item) })); notify('Book rating updated'); }}><option value={0}>No rating</option>{[1, 2, 3, 4, 5].map(rating => <option value={rating} key={rating}>{rating} ★</option>)}</select>
-                      </div>
-                      <input type="range" min="0" max={book.pages} value={book.currentPage} aria-label={`${book.title} page progress`} onChange={event => setData(current => ({ ...current, books: current.books.map(item => item.id === book.id ? { ...item, currentPage: Number(event.target.value) } : item) }))} />
-                    </div>
-                    <ReorderButtons label={book.title} onMove={direction => setData(current => ({ ...current, books: reorderList(current.books, book.id, direction) }))} />
-                    <button className="row-delete" aria-label={`Delete ${book.title}`} onClick={() => confirmChange(`Remove "${book.title}" from your bookshelf?`, () => setData(current => ({ ...current, books: current.books.filter(item => item.id !== book.id) })), 'Book removed')}><Trash2 size={14} /></button>
-                  </div>)}
-                  {!data.books.length && <div className="empty-note">Your bookshelf is empty — add a book below.</div>}
-                  <form className="small-add-form" onSubmit={addBook}><Plus size={14} /><input value={newBookTitle} onChange={event => setNewBookTitle(event.target.value)} placeholder="Add a book to your list" aria-label="Add a book" /><button aria-label="Save book"><ArrowRight size={15} /></button></form>
                 </article>
               </div>
             </div>
@@ -1000,6 +996,41 @@ function PageTitle({ eyebrow, title, subtitle }: { eyebrow: string; title: strin
 
 function SummaryCard({ icon: Icon, label, value, suffix, hint }: { icon: typeof Activity; label: string; value: string; suffix: string; hint: string }) {
   return <article className="card summary-card"><div className="summary-icon"><Icon size={17} /></div><div className="eyebrow">{label}</div><div className="summary-value">{value}<small> {suffix}</small></div><span>{hint}</span></article>;
+}
+
+function ReadingQuickCard({
+  date, books, readingLog, onLog, onOpenBookshelf,
+}: {
+  date: string;
+  books: Book[];
+  readingLog: DayRecord['readingLog'];
+  onLog: (bookId: string, pages: number) => void;
+  onOpenBookshelf: () => void;
+}) {
+  const defaultBook = books.find(book => book.status === 'Reading') ?? books[0];
+  const [selectedId, setSelectedId] = useState(readingLog?.bookId ?? defaultBook?.id ?? '');
+  const [pages, setPages] = useState(readingLog ? String(readingLog.pages) : '');
+  const loggedBookExists = books.some(book => book.id === readingLog?.bookId);
+  const selectedBook = books.find(book => book.id === selectedId) ?? defaultBook;
+  useEffect(() => {
+    setSelectedId(loggedBookExists ? readingLog?.bookId ?? '' : defaultBook?.id ?? '');
+    setPages(loggedBookExists && readingLog ? String(readingLog.pages) : '');
+  }, [date, readingLog?.bookId, readingLog?.pages, defaultBook?.id, loggedBookExists]);
+
+  return <article className="card reading-card">
+    <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot amber" /> A LITTLE ESCAPE</div><h2>Reading</h2></div><BookOpen size={18} className="muted-icon" /></div>
+    {books.length && selectedBook
+      ? <>
+        <form className="reading-log-form" onSubmit={event => { event.preventDefault(); const amount = Number(pages); if (Number.isInteger(amount) && amount >= 0) onLog(selectedBook.id, amount); }}>
+          <label>Book<select value={selectedBook.id} onChange={event => { setSelectedId(event.target.value); setPages(readingLog?.bookId === event.target.value ? String(readingLog.pages) : ''); }}>{books.map(book => <option key={book.id} value={book.id}>{book.title}</option>)}</select></label>
+          <div className="reading-log-entry"><label htmlFor="reading-pages-today">{readingLog?.bookId === selectedBook.id ? `Pages logged for ${date}` : 'Pages read today'}</label><div><input id="reading-pages-today" type="number" min="0" max={selectedBook.pages} step="1" value={pages} onChange={event => setPages(event.target.value)} placeholder="0" /><button className="button-primary" type="submit"><Check size={14} /> Save pages</button></div></div>
+        </form>
+        <div className="reading-book-progress"><div><span>{selectedBook.pagesRead} / {selectedBook.pages} pages overall</span><strong>{selectedBook.pages ? Math.min(100, Math.round(selectedBook.pagesRead / selectedBook.pages * 100)) : 0}%</strong></div><div className="progress-track"><span style={{ width: `${selectedBook.pages ? Math.min(100, selectedBook.pagesRead / selectedBook.pages * 100) : 0}%` }} /></div></div>
+      </>
+      : <div className="empty-note">Your reading log stays attached to this date. Add a book to get started.</div>}
+    {readingLog && !loggedBookExists && <div className="reading-history-note">{readingLog.bookTitle} · {readingLog.pages} pages logged on {date}</div>}
+    <button className="button-secondary full-button" onClick={onOpenBookshelf}><BookOpen size={14} /> Open bookshelf</button>
+  </article>;
 }
 
 function ReorderButtons({ label, onMove }: { label: string; onMove: (direction: -1 | 1) => void }) {
@@ -1069,9 +1100,9 @@ function SettingsPanel({
       <div className="settings-stack">
         <article className="card settings-card"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot amber" /> YOUR OWN MEASURES</div><h2>Targets & countdown</h2></div><Target size={17} className="muted-icon" /></div>
           <div className="target-grid">{([
-            ['Calories', 'calories', 'kcal'], ['Protein', 'protein', 'g'], ['Carbs', 'carbs', 'g'], ['Fat', 'fat', 'g'], ['Added sugar', 'sugar', 'g'], ['Water glasses', 'water', 'glasses'], ['Sleep hours', 'sleep', 'hours'], ['Books this year', 'yearlyBooks', 'books'], ['Running this year', 'yearlyKm', 'km'], ['Weekly running', 'weeklyRunningKm', 'km'], ['Weekly workouts', 'weeklyWorkouts', 'sessions'],
+            ['Calories', 'calories', 'kcal'], ['Protein', 'protein', 'g'], ['Carbs', 'carbs', 'g'], ['Fat', 'fat', 'g'], ['Added sugar', 'sugar', 'g'], ['Water glasses', 'water', 'glasses'], ['Sleep hours', 'sleep', 'hours'], ['Screen time limit', 'screenTimeLimitMinutes', 'minutes'], ['Books this year', 'yearlyBooks', 'books'], ['Running this year', 'yearlyKm', 'km'], ['Weekly running', 'weeklyRunningKm', 'km'], ['Weekly workouts', 'weeklyWorkouts', 'sessions'],
           ] as const).map(([label, key, unit]) => {
-            const maximum = key === 'sleep' ? 12 : key === 'calories' ? 10000 : key === 'water' ? 30 : 1000;
+            const maximum = key === 'sleep' ? 12 : key === 'calories' ? 10000 : key === 'water' ? 30 : key === 'screenTimeLimitMinutes' ? 1440 : 1000;
             const step = key === 'sleep' ? 0.5 : ['protein', 'carbs', 'fat', 'sugar', 'yearlyKm', 'weeklyRunningKm'].includes(key) ? 0.1 : 1;
             return <label className="target-field" key={key}><span>{label}</span><div><input type="number" min="1" max={maximum} step={step} value={data.targets[key]} onChange={event => changeTarget(key, Math.min(maximum, Math.max(1, Number(event.target.value) || 1)))} /><small>{unit}</small></div></label>;
           })}</div>

@@ -33,11 +33,14 @@ create table if not exists public.daily_records (
   record_date date not null,
   water_glasses integer not null default 0 check (water_glasses >= 0),
   sleep_hours numeric(4,2) not null default 0 check (sleep_hours >= 0),
+  screen_time_minutes integer not null default 0 check (screen_time_minutes between 0 and 1440),
+  screen_time_logged boolean not null default false,
+  cheat_day boolean not null default false,
   mood smallint check (mood between 1 and 5),
   journal text not null default '',
-  completed_tasks jsonb not null default '[]'::jsonb,
   habit_completions jsonb not null default '[]'::jsonb,
   nutrition jsonb not null default '{"calories":0,"protein":0,"carbs":0,"fat":0,"sugar":0,"note":""}'::jsonb,
+  reading_log jsonb not null default '{}'::jsonb,
   daily_snapshot jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
@@ -46,33 +49,10 @@ create table if not exists public.daily_records (
 create index if not exists daily_records_user_date_idx on public.daily_records (user_id, record_date desc);
 alter table public.daily_records add column if not exists nutrition jsonb not null
   default '{"calories":0,"protein":0,"carbs":0,"fat":0,"sugar":0,"note":""}'::jsonb;
-
-create table if not exists public.schedule_items (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  record_date date not null,
-  title text not null,
-  start_time time not null,
-  period text not null default 'Morning',
-  color text not null default '#a78bfa',
-  completed boolean not null default false,
-  details jsonb not null default '{}'::jsonb,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-create index if not exists schedule_items_user_date_idx on public.schedule_items (user_id, record_date, start_time);
-
-create table if not exists public.todos (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  record_date date not null,
-  title text not null,
-  completed boolean not null default false,
-  sort_order integer not null default 0,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-create index if not exists todos_user_date_idx on public.todos (user_id, record_date, sort_order);
+alter table public.daily_records add column if not exists screen_time_minutes integer not null default 0;
+alter table public.daily_records add column if not exists screen_time_logged boolean not null default false;
+alter table public.daily_records add column if not exists cheat_day boolean not null default false;
+alter table public.daily_records add column if not exists reading_log jsonb not null default '{}'::jsonb;
 
 create table if not exists public.habits (
   id uuid primary key default gen_random_uuid(),
@@ -142,9 +122,11 @@ create table if not exists public.books (
   title text not null,
   author text not null default '',
   page_count integer not null default 0 check (page_count >= 0),
-  current_page integer not null default 0 check (current_page >= 0),
+  pages_read integer not null default 0 check (pages_read >= 0),
   status text not null default 'To Read' check (status in ('To Read', 'Reading', 'Finished')),
   rating smallint check (rating between 1 and 5),
+  link text not null default '',
+  cover_url text not null default '',
   notes text not null default '',
   quotes jsonb not null default '[]'::jsonb,
   started_on date,
@@ -153,6 +135,9 @@ create table if not exists public.books (
   updated_at timestamptz not null default now()
 );
 create index if not exists books_user_status_idx on public.books (user_id, status);
+alter table public.books add column if not exists pages_read integer not null default 0;
+alter table public.books add column if not exists link text not null default '';
+alter table public.books add column if not exists cover_url text not null default '';
 
 create table if not exists public.life_wheel_categories (
   id uuid primary key default gen_random_uuid(),
@@ -199,6 +184,7 @@ create table if not exists public.user_targets (
   daily_added_sugar_g integer not null default 35,
   daily_water_glasses integer not null default 8,
   daily_sleep_hours numeric(4,2) not null default 8,
+  screen_time_limit_minutes integer not null default 180 check (screen_time_limit_minutes between 0 and 1440),
   yearly_books integer not null default 24,
   yearly_running_km integer not null default 500,
   weekly_running_km integer not null default 20,
@@ -207,6 +193,7 @@ create table if not exists public.user_targets (
   countdown_date date not null default '2027-01-01',
   updated_at timestamptz not null default now()
 );
+alter table public.user_targets add column if not exists screen_time_limit_minutes integer not null default 180;
 
 create table if not exists public.theme_presets (
   id uuid primary key default gen_random_uuid(),
@@ -224,7 +211,7 @@ do $$
 declare
   table_name text;
   table_names text[] := array[
-    'planner_state', 'daily_records', 'schedule_items', 'todos', 'habits',
+    'planner_state', 'daily_records', 'habits',
     'habit_logs', 'streaks', 'runs', 'workouts',
     'books', 'life_wheel_categories', 'life_wheel_snapshots', 'mind_map_nodes',
     'user_targets', 'theme_presets'
@@ -251,8 +238,8 @@ create policy profiles_owner_all on public.profiles
 
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on table
-  public.profiles, public.planner_state, public.daily_records, public.schedule_items,
-  public.todos, public.habits, public.habit_logs, public.streaks,
+  public.profiles, public.planner_state, public.daily_records,
+  public.habits, public.habit_logs, public.streaks,
   public.runs, public.workouts, public.books,
   public.life_wheel_categories, public.life_wheel_snapshots, public.mind_map_nodes,
   public.user_targets, public.theme_presets
@@ -282,7 +269,7 @@ do $$
 declare
   table_name text;
   table_names text[] := array[
-    'profiles', 'planner_state', 'daily_records', 'schedule_items', 'todos', 'habits',
+    'profiles', 'planner_state', 'daily_records', 'habits',
     'streaks', 'runs', 'workouts', 'books', 'life_wheel_categories', 'mind_map_nodes',
     'user_targets', 'theme_presets'
   ];

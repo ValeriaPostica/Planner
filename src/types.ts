@@ -1,4 +1,4 @@
-export type NavPage = 'Today' | 'Nutrition' | 'Sport' | 'Maps' | 'Review' | 'Me';
+export type NavPage = 'Today' | 'Nutrition' | 'Sport' | 'Maps' | 'Review' | 'Bookshelf' | 'Me';
 export type BookStatus = 'To Read' | 'Reading' | 'Finished';
 
 export interface ThemeSettings {
@@ -24,6 +24,7 @@ export interface Targets {
   sugar: number;
   water: number;
   sleep: number;
+  screenTimeLimitMinutes: number;
   yearlyBooks: number;
   yearlyKm: number;
   weeklyRunningKm: number;
@@ -41,33 +42,20 @@ export interface NutritionTotals {
   note: string;
 }
 
-export interface PlanItem {
-  id: string;
-  title: string;
-  time: string;
-  period: 'Morning' | 'Afternoon' | 'Evening';
-  done: boolean;
-  color: string;
-}
-
-export interface TodoItem {
-  id: string;
-  title: string;
-  done: boolean;
-  date: string;
-}
-
 export interface DayRecord {
   date: string;
   water: number;
   sleep: number;
   sleepLogged?: boolean;
+  screenTimeMinutes: number;
+  screenTimeLogged?: boolean;
   sleepQuality?: number;
   bedtime?: string;
   wakeTime?: string;
   mood: number;
   journal: string;
-  plans: PlanItem[];
+  cheatDay?: boolean;
+  readingLog?: { bookId: string; bookTitle: string; pages: number };
   nutrition?: NutritionTotals;
 }
 
@@ -106,9 +94,11 @@ export interface Book {
   title: string;
   author: string;
   pages: number;
-  currentPage: number;
+  pagesRead: number;
   status: BookStatus;
   rating: number;
+  link?: string;
+  coverUrl?: string;
 }
 
 export interface LifeArea {
@@ -133,7 +123,6 @@ export interface PlannerData {
   theme: ThemeSettings;
   themePresets: Array<{ name: string; theme: ThemeSettings }>;
   days: Record<string, DayRecord>;
-  todos: TodoItem[];
   habits: Habit[];
   habitChecks: Record<string, string[]>;
   streaks: Streak[];
