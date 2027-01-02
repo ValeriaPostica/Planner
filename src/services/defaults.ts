@@ -41,8 +41,6 @@ export function createDefaultData(): PlannerData {
       font: 'DM Sans',
     },
     themePresets: [],
-    visibleCalendarIds: [],
-    calendarSelectionConfigured: false,
     days: {},
     todos: [],
     habits: [],
@@ -54,7 +52,5 @@ export function createDefaultData(): PlannerData {
     areas: [],
     snapshots: [],
     nodes: [],
-    staples: [],
-    pantry: [],
   };
 }

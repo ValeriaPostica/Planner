@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ChangeEvent, type CSSProperties, type FormEvent } from 'react';
 import {
-  Activity, Apple, ArrowDown, ArrowRight, ArrowUpRight, BookOpen, CalendarDays,
+  Activity, Apple, ArrowDown, ArrowRight, ArrowUpRight, BookOpen,
   Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Cloud, CloudOff,
   Droplets, Dumbbell, Flame, Flower2, Heart, Map, Menu, Moon, MoreHorizontal,
   Plus, Search, Settings2, Sparkles, Sun, Target, Trash2, TrendingUp,
   Trophy, Upload, X,
 } from 'lucide-react';
-import type { Book, DayRecord, Habit, Meal, MealType, MindNode, NavPage, PlanItem, PlannerData, Streak, ThemeSettings, TodoItem } from './types';
+import type { Book, DayRecord, Habit, MindNode, NavPage, NutritionTotals, PlanItem, PlannerData, Streak, ThemeSettings, TodoItem } from './types';
 import type { ChartKind, ChartPoint } from './components/PlannerChart';
 import { createDefaultData, localDate } from './services/defaults';
 import { clearPlannerData, loadPlannerData, savePlannerData, supabase } from './services/supabase';
@@ -14,7 +14,7 @@ import { clearPlannerData, loadPlannerData, savePlannerData, supabase } from './
 const PlannerChart = lazy(() => import('./components/PlannerChart'));
 const pages: Array<{ name: NavPage; icon: typeof Sun }> = [
   { name: 'Today', icon: Sun }, { name: 'Nutrition', icon: Apple }, { name: 'Sport', icon: Activity },
-  { name: 'Week', icon: CalendarDays }, { name: 'Maps', icon: Map }, { name: 'Review', icon: TrendingUp },
+  { name: 'Maps', icon: Map }, { name: 'Review', icon: TrendingUp },
   { name: 'Me', icon: Heart },
 ];
 const uid = (): string => crypto.randomUUID();
@@ -26,24 +26,68 @@ const shiftDate = (key: string, amount: number): string => {
   date.setDate(date.getDate() + amount);
   return localDate(date);
 };
-const emptyDay = (date: string): DayRecord => ({ date, water: 0, sleep: 0, mood: 3, journal: '', plans: [], meals: [] });
+const emptyNutrition = (): NutritionTotals => ({ calories: 0, protein: 0, carbs: 0, fat: 0, sugar: 0, note: '' });
+const emptyDay = (date: string): DayRecord => ({ date, water: 0, sleep: 0, mood: 3, journal: '', plans: [] });
 const getDay = (data: PlannerData, date: string): DayRecord => data.days[date] ?? emptyDay(date);
 const isPlannerData = (value: unknown): value is PlannerData =>
   typeof value === 'object' && value !== null && 'version' in value && value.version === 1 && 'days' in value;
 const normalizePlannerData = (saved: PlannerData): PlannerData => {
   const defaults = createDefaultData();
+  const legacy = saved as PlannerData & {
+    days: Record<string, DayRecord & {
+      meals?: Array<{ calories: number; protein: number; carbs: number; fat: number; sugar: number }>;
+    }>;
+  };
+  const days = Object.fromEntries(Object.entries(legacy.days).map(([date, record]) => {
+    const migratedNutrition = record.nutrition
+      ? { ...emptyNutrition(), ...record.nutrition }
+      : record.meals?.length
+      ? record.meals.reduce<NutritionTotals>((sum, meal) => ({
+        ...sum,
+        calories: sum.calories + meal.calories,
+        protein: sum.protein + meal.protein,
+        carbs: sum.carbs + meal.carbs,
+        fat: sum.fat + meal.fat,
+        sugar: sum.sugar + meal.sugar,
+      }), emptyNutrition())
+      : undefined;
+    return [date, {
+      date: record.date ?? date,
+      water: record.water ?? 0,
+      sleep: record.sleep ?? 0,
+      mood: record.mood ?? 3,
+      journal: record.journal ?? '',
+      plans: (record.plans ?? []).map(item => ({
+        id: item.id,
+        title: item.title,
+        time: item.time,
+        period: item.period,
+        done: item.done,
+        color: item.color,
+      })),
+      ...(migratedNutrition ? { nutrition: migratedNutrition } : {}),
+    }];
+  }));
   return {
-    ...defaults,
-    ...saved,
+    version: 1,
+    selectedDate: todayKey(),
     targets: { ...defaults.targets, ...saved.targets },
     theme: { ...defaults.theme, ...saved.theme },
     themePresets: saved.themePresets ?? [],
-    visibleCalendarIds: saved.visibleCalendarIds ?? [],
-    calendarSelectionConfigured: saved.calendarSelectionConfigured ?? false,
+    days,
+    todos: saved.todos ?? [],
+    habits: saved.habits ?? [],
+    habitChecks: saved.habitChecks ?? {},
+    streaks: saved.streaks ?? [],
+    runs: saved.runs ?? [],
+    workouts: saved.workouts ?? [],
+    books: saved.books ?? [],
+    areas: saved.areas ?? [],
+    snapshots: saved.snapshots ?? [],
+    nodes: saved.nodes ?? [],
   };
 };
 const colorNames = ['#a78bfa', '#efbd69', '#7fc9bc', '#ef9ac1', '#7dacf5', '#f08c83'];
-const mealTypes: MealType[] = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
 const ChartView = ({ kind, data }: { kind: ChartKind; data: ChartPoint[] }) =>
   <Suspense fallback={<div className="chart-loading" aria-label="Loading chart" />}><PlannerChart kind={kind} data={data} /></Suspense>;
 const reorderList = <T extends { id: string }>(items: T[], id: string, direction: -1 | 1): T[] => {
@@ -79,19 +123,12 @@ function App() {
   const [cloudUser, setCloudUser] = useState<{ id: string; email?: string } | null>(null);
   const [syncState, setSyncState] = useState<'local' | 'saving' | 'saved' | 'error'>('local');
   const [cloudReady, setCloudReady] = useState(!supabase);
-  const [calendarConnected, setCalendarConnected] = useState(false);
-  const [calendarList, setCalendarList] = useState<Array<{ id: string; summary: string; color: string }>>([]);
-  const [visibleCalendars, setVisibleCalendars] = useState<string[]>(() => data.visibleCalendarIds ?? []);
-  const [calendarBusy, setCalendarBusy] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [brainDump, setBrainDump] = useState('');
   const [dumpTarget, setDumpTarget] = useState<'plan' | 'todo'>('plan');
   const [newPlan, setNewPlan] = useState('');
   const [newPlanPeriod, setNewPlanPeriod] = useState<PlanItem['period']>('Morning');
-  const [newPlanTarget, setNewPlanTarget] = useState<'local' | 'google'>('local');
   const [newTodo, setNewTodo] = useState('');
-  const [newMeal, setNewMeal] = useState('');
-  const [mealKind, setMealKind] = useState<MealType>('Lunch');
   const [newRunDistance, setNewRunDistance] = useState('');
   const [newRunMinutes, setNewRunMinutes] = useState('');
   const [newRunType, setNewRunType] = useState('Easy');
@@ -99,13 +136,11 @@ function App() {
   const [newBookTitle, setNewBookTitle] = useState('');
   const [newHabit, setNewHabit] = useState('');
   const [newStreak, setNewStreak] = useState('');
-  const [newPantry, setNewPantry] = useState('');
   const [newNode, setNewNode] = useState('');
   const [authEmail, setAuthEmail] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [bookFilter, setBookFilter] = useState<'All' | Book['status']>('All');
   const [heatmapYear, setHeatmapYear] = useState(new Date().getFullYear());
-  const [weekOffset, setWeekOffset] = useState(0);
   const [mapScale, setMapScale] = useState(1);
   const [draggingNode, setDraggingNode] = useState<string | null>(null);
   const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
@@ -116,10 +151,14 @@ function App() {
   const completed = donePlans + doneTodos;
   const totalItems = day.plans.length + data.todos.filter(item => item.date === data.selectedDate).length;
   const completion = totalItems ? Math.round((completed / totalItems) * 100) : 0;
-  const totals = day.meals.reduce((sum, meal) => ({
-    calories: sum.calories + meal.calories, protein: sum.protein + meal.protein,
-    carbs: sum.carbs + meal.carbs, fat: sum.fat + meal.fat, sugar: sum.sugar + meal.sugar,
-  }), { calories: 0, protein: 0, carbs: 0, fat: 0, sugar: 0 });
+  const totals = day.nutrition ?? emptyNutrition();
+  const nutritionFields = [
+    ['Calories', 'calories', 'kcal', '#edbd67'],
+    ['Protein', 'protein', 'g', '#a78bfa'],
+    ['Carbs', 'carbs', 'g', '#7fc9bc'],
+    ['Fat', 'fat', 'g', '#ef9ac1'],
+    ['Added sugar', 'sugar', 'g', '#f08c83'],
+  ] as const;
   const theme = data.theme;
   const cssVars: CSSProperties = {
     '--bg-color': theme.mode === 'Light' ? '#f0eff7' : theme.bgColor,
@@ -177,12 +216,29 @@ function App() {
   }, [data, cloudUser, cloudReady, notify]);
 
   useEffect(() => {
+    let lastKnownDate = todayKey();
+    const updateToLocalToday = () => {
+      const currentDate = todayKey();
+      if (currentDate === lastKnownDate) return;
+      lastKnownDate = currentDate;
+      setData(current => ({ ...current, selectedDate: currentDate }));
+    };
+    const interval = window.setInterval(updateToLocalToday, 60_000);
+    document.addEventListener('visibilitychange', updateToLocalToday);
+    window.addEventListener('focus', updateToLocalToday);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', updateToLocalToday);
+      window.removeEventListener('focus', updateToLocalToday);
+    };
+  }, []);
+
+  useEffect(() => {
     if (!supabase) return;
     void supabase.auth.getSession().then(async ({ data: sessionData }) => {
       const user = sessionData.session?.user;
       if (user) {
         setCloudUser({ id: user.id, email: user.email });
-        setCalendarConnected(Boolean(sessionData.session?.provider_token));
         try {
           const remote = await loadPlannerData(user.id);
           if (remote && isPlannerData(remote)) setData(normalizePlannerData(remote));
@@ -198,7 +254,6 @@ function App() {
     const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
       const user = session?.user;
       setCloudUser(user ? { id: user.id, email: user.email } : null);
-      setCalendarConnected(Boolean(session?.provider_token));
       if (!user) {
         setCloudReady(true);
       } else {
@@ -219,10 +274,6 @@ function App() {
     setData(current => ({ ...current, theme: { ...current.theme, ...updates } }));
   const changeTarget = (key: keyof PlannerData['targets'], value: number | string) =>
     setData(current => ({ ...current, targets: { ...current.targets, [key]: value } }));
-  const persistCalendarSelection = (ids: string[]) => {
-    setVisibleCalendars(ids);
-    setData(current => ({ ...current, visibleCalendarIds: ids, calendarSelectionConfigured: true }));
-  };
   const saveThemePreset = (name: string) => setData(current => ({
     ...current,
     themePresets: [...(current.themePresets ?? []).filter(preset => preset.name !== name), { name, theme: current.theme }],
@@ -231,12 +282,11 @@ function App() {
     ...current, themePresets: (current.themePresets ?? []).filter(preset => preset.name !== name),
   }));
 
-  const addPlan = (title: string, period: PlanItem['period'] = 'Morning', time?: string, target: 'local' | 'google' = 'local') => {
+  const addPlan = (title: string, period: PlanItem['period'] = 'Morning', time?: string) => {
     const clean = title.trim();
     if (!clean) return;
-    const item: PlanItem = { id: uid(), title: clean, time: time ?? '09:00', period, done: false, color: colorNames[day.plans.length % colorNames.length], source: 'local' };
+    const item: PlanItem = { id: uid(), title: clean, time: time ?? '09:00', period, done: false, color: colorNames[day.plans.length % colorNames.length] };
     updateDay(data.selectedDate, current => ({ ...current, plans: [...current.plans, item] }));
-    if (target === 'google') void createGoogleEvent(item, data.selectedDate).catch((error: unknown) => notify(error instanceof Error ? error.message : 'Could not create Google Calendar event.'));
   };
   const addTodo = (title: string) => {
     if (!title.trim()) return;
@@ -246,71 +296,13 @@ function App() {
   const togglePlan = (id: string) => updateDay(data.selectedDate, current => ({
     ...current, plans: current.plans.map(item => item.id === id ? { ...item, done: !item.done } : item),
   }));
-  const removePlan = (id: string) => {
-    const item = day.plans.find(plan => plan.id === id);
-    if (!item) return;
-    if (item.source === 'google' && item.googleId) void deleteGoogleEvent(item);
-    updateDay(data.selectedDate, current => ({ ...current, plans: current.plans.filter(plan => plan.id !== id) }));
-  };
-  const addMeal = (name: string, type = mealKind, preset?: Meal) => {
-    const clean = name.trim();
-    if (!clean) return;
-    const meal: Meal = preset
-      ? { ...preset, id: uid(), type }
-      : { id: uid(), name: clean, type, calories: 420, protein: 25, carbs: 48, fat: 14, sugar: 8 };
-    updateDay(data.selectedDate, current => ({ ...current, meals: [...current.meals, meal] }));
-    setNewMeal('');
-    notify('Meal added to your day');
-  };
-  const editMeal = (meal: Meal) => {
-    const name = window.prompt('Meal name', meal.name);
-    if (name === null || !name.trim()) return;
-    const typeInput = window.prompt('Meal type (Breakfast, Lunch, Dinner, Snack)', meal.type);
-    if (typeInput === null) return;
-    const type = mealTypes.find(value => value.toLowerCase() === typeInput.trim().toLowerCase());
-    if (!type) {
-      notify('Choose Breakfast, Lunch, Dinner, or Snack.');
-      return;
-    }
-    const macros = window.prompt('Calories, protein (g), carbs (g), fat (g), added sugar (g)', `${meal.calories}, ${meal.protein}, ${meal.carbs}, ${meal.fat}, ${meal.sugar}`);
-    if (macros === null) return;
-    const values = macros.split(',').map(value => Number(value.trim()));
-    if (values.length !== 5 || values.some(value => !Number.isFinite(value) || value < 0)) {
-      notify('Enter five non-negative numbers separated by commas.');
-      return;
-    }
-    updateDay(data.selectedDate, current => ({
-      ...current,
-      meals: current.meals.map(item => item.id === meal.id
-        ? { ...item, name: name.trim(), type, calories: values[0], protein: values[1], carbs: values[2], fat: values[3], sugar: values[4] }
-        : item),
-    }));
-  };
-  const editStaple = (staple: Meal) => {
-    const name = window.prompt('Staple name', staple.name);
-    if (!name?.trim()) return;
-    const typeInput = window.prompt('Meal type (Breakfast, Lunch, Dinner, Snack)', staple.type);
-    if (typeInput === null) return;
-    const type = mealTypes.find(value => value.toLowerCase() === typeInput.trim().toLowerCase());
-    if (!type) {
-      notify('Choose Breakfast, Lunch, Dinner, or Snack.');
-      return;
-    }
-    const macros = window.prompt('Calories, protein (g), carbs (g), fat (g), added sugar (g)', `${staple.calories}, ${staple.protein}, ${staple.carbs}, ${staple.fat}, ${staple.sugar}`);
-    if (macros === null) return;
-    const values = macros.split(',').map(value => Number(value.trim()));
-    if (values.length !== 5 || values.some(value => !Number.isFinite(value) || value < 0)) {
-      notify('Enter five non-negative numbers separated by commas.');
-      return;
-    }
-    setData(current => ({
-      ...current,
-      staples: current.staples.map(item => item.id === staple.id
-        ? { ...item, name: name.trim(), type, calories: values[0], protein: values[1], carbs: values[2], fat: values[3], sugar: values[4] }
-        : item),
-    }));
-  };
-  const removeMeal = (id: string) => updateDay(data.selectedDate, current => ({ ...current, meals: current.meals.filter(meal => meal.id !== id) }));
+  const removePlan = (id: string) => updateDay(data.selectedDate, current => ({
+    ...current, plans: current.plans.filter(plan => plan.id !== id),
+  }));
+  const updateNutrition = (key: keyof NutritionTotals, value: number | string) => updateDay(data.selectedDate, current => ({
+    ...current,
+    nutrition: { ...emptyNutrition(), ...current.nutrition, [key]: value },
+  }));
   const addHabit = () => {
     if (!newHabit.trim()) return;
     const habit: Habit = { id: uid(), name: newHabit.trim(), icon: '✦', color: colorNames[data.habits.length % colorNames.length] };
@@ -402,191 +394,6 @@ function App() {
     setNewNode('');
   };
 
-  const handleGoogleConnect = async () => {
-    if (!supabase) {
-      notify('Add Supabase credentials to .env to connect a Google account.');
-      return;
-    }
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        scopes: 'https://www.googleapis.com/auth/calendar',
-        redirectTo: `${window.location.origin}/`,
-        queryParams: { access_type: 'offline', prompt: 'consent' },
-      },
-    });
-    if (error) notify(`Google sign-in failed: ${error.message}`);
-  };
-
-  const syncGoogleCalendar = async () => {
-    if (!supabase) {
-      notify('Connect Supabase and Google in Settings to sync calendars.');
-      return;
-    }
-    setCalendarBusy(true);
-    try {
-      const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
-      if (sessionError) throw sessionError;
-      const token = sessionData.session?.provider_token;
-      if (!token) throw new Error('Google Calendar is not connected. Reconnect Google from Settings.');
-      const headers = { Authorization: `Bearer ${token}` };
-      const calendarResponse = await fetch('https://www.googleapis.com/calendar/v3/users/me/calendarList', { headers });
-      if (!calendarResponse.ok) throw new Error(`Calendar list request failed (${calendarResponse.status}).`);
-      const calendarJson = await calendarResponse.json() as { items?: Array<{ id: string; summary?: string; backgroundColor?: string; selected?: boolean }> };
-      const calendars = (calendarJson.items ?? []).map(calendar => ({
-        id: calendar.id,
-        summary: calendar.summary ?? 'Untitled calendar',
-        color: calendar.backgroundColor ?? colorNames[0],
-      }));
-      setCalendarList(calendars);
-      const chosen = data.calendarSelectionConfigured ? visibleCalendars : calendars.map(calendar => calendar.id);
-      if (!data.calendarSelectionConfigured) persistCalendarSelection(chosen);
-      const monday = new Date(`${data.selectedDate}T00:00:00`);
-      const mondayIndex = (monday.getDay() + 6) % 7;
-      monday.setDate(monday.getDate() - mondayIndex);
-      monday.setDate(monday.getDate() + weekOffset * 7);
-      const weekStart = localDate(monday);
-      const weekEndDate = new Date(monday);
-      weekEndDate.setDate(weekEndDate.getDate() + 7);
-      const timeMin = `${weekStart}T00:00:00`;
-      const timeMax = `${localDate(weekEndDate)}T00:00:00`;
-      const allEvents: Array<{ date: string; item: PlanItem }> = [];
-      for (const calendar of calendars.filter(item => chosen.includes(item.id))) {
-        const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendar.id)}/events`);
-        url.searchParams.set('timeMin', new Date(timeMin).toISOString());
-        url.searchParams.set('timeMax', new Date(timeMax).toISOString());
-        url.searchParams.set('singleEvents', 'true');
-        url.searchParams.set('orderBy', 'startTime');
-        const response = await fetch(url, { headers });
-        if (!response.ok) throw new Error(`Could not load ${calendar.summary} (${response.status}).`);
-        const json = await response.json() as { items?: Array<{ id: string; summary?: string; start?: { dateTime?: string; date?: string }; colorId?: string }> };
-        for (const event of json.items ?? []) {
-          const date = event.start?.dateTime ? localDate(new Date(event.start.dateTime)) : event.start?.date;
-          if (!date) continue;
-          const eventTime = event.start?.dateTime ? new Date(event.start.dateTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '09:00';
-          const hours = Number(eventTime.slice(0, 2));
-          allEvents.push({
-            date,
-            item: {
-              id: `google-${event.id}`, googleId: event.id, title: event.summary ?? 'Google Calendar event',
-              googleCalendarId: calendar.id,
-              time: eventTime, period: hours < 12 ? 'Morning' : hours < 17 ? 'Afternoon' : 'Evening',
-              done: false, color: calendar.color, source: 'google',
-            },
-          });
-        }
-      }
-      setData(current => {
-        const nextDays = { ...current.days };
-        for (let offset = -1; offset <= 7; offset += 1) {
-          const date = shiftDate(weekStart, offset);
-          const existing = getDay(current, date);
-          nextDays[date] = { ...existing, plans: existing.plans.filter(item => item.source !== 'google') };
-        }
-        for (const event of allEvents) {
-          const existing = nextDays[event.date] ?? getDay(current, event.date);
-          nextDays[event.date] = { ...existing, plans: [...existing.plans, event.item] };
-        }
-        return { ...current, days: nextDays };
-      });
-      setCalendarConnected(true);
-      notify(`Synced ${allEvents.length} calendar events`);
-    } catch (error) {
-      notify(error instanceof Error ? `Calendar sync failed: ${error.message}` : 'Calendar sync failed. Check your connection.');
-    } finally {
-      setCalendarBusy(false);
-    }
-  };
-
-  const createGoogleEvent = async (item: PlanItem, date: string) => {
-    if (!supabase) throw new Error('Add Supabase credentials before connecting Google Calendar.');
-    const { data: sessionData } = await supabase.auth.getSession();
-    const token = sessionData.session?.provider_token;
-    if (!token) {
-      notify('Reconnect Google Calendar to create events.');
-      return;
-    }
-    const calendarId = visibleCalendars[0] ?? 'primary';
-    const start = new Date(`${date}T${item.time}:00`);
-    const end = new Date(start.getTime() + 60 * 60 * 1000);
-    const response = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ summary: item.title, start: { dateTime: start.toISOString() }, end: { dateTime: end.toISOString() } }),
-    });
-    if (!response.ok) throw new Error(`Google event create failed (${response.status}).`);
-    const json = await response.json() as { id: string };
-    updateDay(date, current => ({ ...current, plans: current.plans.map(plan => plan.id === item.id ? { ...plan, source: 'google', googleId: json.id, googleCalendarId: calendarId } : plan) }));
-  };
-
-  const updateGoogleEvent = async (item: PlanItem, title: string) => {
-    if (!supabase || !item.googleId) return;
-    const { data: sessionData } = await supabase.auth.getSession();
-    const token = sessionData.session?.provider_token;
-    if (!token) throw new Error('Reconnect Google Calendar to edit events.');
-    const calendarId = item.googleCalendarId ?? visibleCalendars[0] ?? 'primary';
-    const response = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(item.googleId)}`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ summary: title }),
-    });
-    if (!response.ok) throw new Error(`Google event update failed (${response.status}).`);
-  };
-
-  const moveGoogleEvent = async (item: PlanItem, date: string, time: string) => {
-    if (!supabase || !item.googleId) return;
-    const { data: sessionData } = await supabase.auth.getSession();
-    const token = sessionData.session?.provider_token;
-    if (!token) throw new Error('Reconnect Google Calendar to move events.');
-    const start = new Date(`${date}T${time}:00`);
-    const end = new Date(start.getTime() + 60 * 60 * 1000);
-    const calendarId = item.googleCalendarId ?? visibleCalendars[0] ?? 'primary';
-    const response = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events/${encodeURIComponent(item.googleId)}`, {
-      method: 'PATCH',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ start: { dateTime: start.toISOString() }, end: { dateTime: end.toISOString() } }),
-    });
-    if (!response.ok) throw new Error(`Google event move failed (${response.status}).`);
-  };
-
-  const movePlanItem = (itemId: string, targetDate: string, targetHour: number) => {
-    const source = weekDays.map(date => ({ date, item: getDay(data, date).plans.find(plan => plan.id === itemId) }))
-      .find(entry => entry.item);
-    if (!source?.item) return;
-    const time = `${String(targetHour).padStart(2, '0')}:00`;
-    const item = { ...source.item, time, period: targetHour < 12 ? 'Morning' as const : targetHour < 17 ? 'Afternoon' as const : 'Evening' as const };
-    setData(current => {
-      const sourceDay = getDay(current, source.date);
-      if (source.date === targetDate) {
-        return { ...current, days: { ...current.days, [targetDate]: { ...sourceDay, plans: sourceDay.plans.map(plan => plan.id === itemId ? item : plan) } } };
-      }
-      const target = getDay(current, targetDate);
-      return {
-        ...current,
-        days: {
-          ...current.days,
-          [source.date]: { ...sourceDay, plans: sourceDay.plans.filter(plan => plan.id !== itemId) },
-          [targetDate]: { ...target, plans: [...target.plans, item] },
-        },
-      };
-    });
-    if (item.source === 'google') void moveGoogleEvent(item, targetDate, time).catch((error: unknown) => notify(error instanceof Error ? error.message : 'Could not move Google Calendar event.'));
-  };
-
-  const deleteGoogleEvent = async (item: PlanItem) => {
-    if (!supabase || !item.googleId) return;
-    const { data: sessionData } = await supabase.auth.getSession();
-    const token = sessionData.session?.provider_token;
-    if (!token) {
-      notify('Reconnect Google Calendar to delete events.');
-      return;
-    }
-    const response = await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(item.googleCalendarId ?? visibleCalendars[0] ?? 'primary')}/events/${encodeURIComponent(item.googleId)}`, {
-      method: 'DELETE', headers: { Authorization: `Bearer ${token}` },
-    });
-    if (!response.ok && response.status !== 404) notify(`Google event delete failed (${response.status}).`);
-  };
-
   const signIn = async (event: FormEvent) => {
     event.preventDefault();
     if (!supabase) {
@@ -629,29 +436,6 @@ function App() {
     }
   };
 
-  const disconnectGoogleCalendar = async () => {
-    if (!supabase) return;
-    const { data: identityData, error: identitiesError } = await supabase.auth.getUserIdentities();
-    if (identitiesError) {
-      notify(`Could not load linked accounts: ${identitiesError.message}`);
-      return;
-    }
-    const googleIdentity = identityData.identities.find(identity => identity.provider === 'google');
-    if (!googleIdentity) {
-      setCalendarConnected(false);
-      return;
-    }
-    const { error } = await supabase.auth.unlinkIdentity(googleIdentity);
-    if (error) {
-      notify(`Could not disconnect Google: ${error.message}`);
-      return;
-    }
-    setCalendarConnected(false);
-    setVisibleCalendars([]);
-    setData(current => ({ ...current, visibleCalendarIds: [], calendarSelectionConfigured: false }));
-    notify('Google Calendar disconnected');
-  };
-
   const exportBackup = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const link = document.createElement('a');
@@ -669,10 +453,7 @@ function App() {
     try {
       if (cloudUser) await clearPlannerData(cloudUser.id);
       setData(createDefaultData());
-      setVisibleCalendars([]);
-      setCalendarList([]);
       setPage('Today');
-      setWeekOffset(0);
       setBookFilter('All');
       notify('All planner data cleared');
     } catch (error) {
@@ -696,19 +477,6 @@ function App() {
     }
   };
 
-  const selectedDateObject = new Date(`${data.selectedDate}T12:00:00`);
-  const weekDays = useMemo(() => {
-    const date = new Date(selectedDateObject);
-    date.setDate(date.getDate() - ((date.getDay() + 6) % 7) + weekOffset * 7);
-    return Array.from({ length: 7 }, (_, index) => {
-      const current = new Date(date);
-      current.setDate(date.getDate() + index);
-      return localDate(current);
-    });
-  }, [data.selectedDate, weekOffset]);
-  useEffect(() => {
-    setVisibleCalendars(data.visibleCalendarIds ?? []);
-  }, [data.visibleCalendarIds]);
   const sleepChart = useMemo(() => Array.from({ length: 7 }, (_, index) => {
     const date = shiftDate(data.selectedDate, index - 6);
     return { day: new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' }), hours: getDay(data, date).sleep, target: data.targets.sleep };
@@ -722,10 +490,10 @@ function App() {
   const reviewMonthlyChart = useMemo(() => Array.from({ length: 12 }, (_, monthIndex) => {
     const monthKey = `${heatmapYear}-${String(monthIndex + 1).padStart(2, '0')}`;
     const records = Object.values(data.days).filter(record => record.date.startsWith(monthKey));
-    const loggedNutrition = records.filter(record => record.meals.length > 0);
+    const loggedNutrition = records.filter(record => record.nutrition);
     const total = loggedNutrition.reduce((sum, record) => ({
-      calories: sum.calories + record.meals.reduce((mealSum, meal) => mealSum + meal.calories, 0),
-      protein: sum.protein + record.meals.reduce((mealSum, meal) => mealSum + meal.protein, 0),
+      calories: sum.calories + (record.nutrition?.calories ?? 0),
+      protein: sum.protein + (record.nutrition?.protein ?? 0),
     }), { calories: 0, protein: 0 });
     return {
       month: new Date(heatmapYear, monthIndex, 1).toLocaleDateString(undefined, { month: 'short' }),
@@ -736,13 +504,13 @@ function App() {
     };
   }), [data.days, data.targets.water, heatmapYear]);
   const reviewRecords = Object.values(data.days).filter(record => record.date.startsWith(`${heatmapYear}-`));
-  const reviewNutritionRecords = reviewRecords.filter(record => record.meals.length > 0);
+  const reviewNutritionRecords = reviewRecords.filter(record => record.nutrition);
   const averageSleep = reviewRecords.length ? reviewRecords.reduce((sum, record) => sum + record.sleep, 0) / reviewRecords.length : 0;
   const averageCalories = reviewNutritionRecords.length
-    ? reviewNutritionRecords.reduce((sum, record) => sum + record.meals.reduce((mealSum, meal) => mealSum + meal.calories, 0), 0) / reviewNutritionRecords.length
+    ? reviewNutritionRecords.reduce((sum, record) => sum + (record.nutrition?.calories ?? 0), 0) / reviewNutritionRecords.length
     : 0;
   const averageProtein = reviewNutritionRecords.length
-    ? reviewNutritionRecords.reduce((sum, record) => sum + record.meals.reduce((mealSum, meal) => mealSum + meal.protein, 0), 0) / reviewNutritionRecords.length
+    ? reviewNutritionRecords.reduce((sum, record) => sum + (record.nutrition?.protein ?? 0), 0) / reviewNutritionRecords.length
     : 0;
   const waterRate = reviewRecords.length
     ? Math.round(reviewRecords.filter(record => record.water >= data.targets.water).length / reviewRecords.length * 100)
@@ -754,11 +522,18 @@ function App() {
     ? Math.min(100, Math.round(completedHabitChecks / (reviewRecords.length * data.habits.length) * 100))
     : 0;
   const longestStreak = Math.max(0, ...data.streaks.map(streak => streak.best));
+  const selectedWeekStart = new Date(`${data.selectedDate}T12:00:00`);
+  selectedWeekStart.setDate(selectedWeekStart.getDate() - ((selectedWeekStart.getDay() + 6) % 7));
+  const selectedWeekDays = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(selectedWeekStart);
+    date.setDate(selectedWeekStart.getDate() + index);
+    return localDate(date);
+  });
+  const selectedWeekRunKm = data.runs.filter(run => selectedWeekDays.includes(run.date)).reduce((sum, run) => sum + run.distance, 0);
+  const selectedWeekWorkouts = data.workouts.filter(workout => selectedWeekDays.includes(workout.date)).length;
 
   const currentGreeting = new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening';
   const countdownDays = Math.max(0, Math.ceil((new Date(`${data.targets.countdownDate}T00:00:00`).getTime() - new Date(`${todayKey()}T00:00:00`).getTime()) / 86400000));
-  const selectedWeekRunKm = data.runs.filter(run => weekDays.includes(run.date)).reduce((sum, run) => sum + run.distance, 0);
-  const selectedWeekWorkouts = data.workouts.filter(workout => weekDays.includes(workout.date)).length;
 
   return (
     <div className="app-shell" style={cssVars}>
@@ -820,7 +595,7 @@ function App() {
             <div className="dashboard-grid">
               <div className="column-main">
                 <article className="card plan-card">
-                  <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot" /> YOUR DAY</div><h2>Today's plan</h2></div><div className="plan-heading-actions"><button className="text-button" onClick={() => { void syncGoogleCalendar(); }} disabled={calendarBusy}><CalendarDays size={14} /> Sync</button><button className="text-button" onClick={() => setPage('Week')}>Week view <ArrowRight size={14} /></button></div></div>
+                  <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot" /> YOUR DAY</div><h2>Today's plan</h2></div></div>
                   {(['Morning', 'Afternoon', 'Evening'] as const).map(period => {
                     const items = day.plans.filter(item => item.period === period).sort((a, b) => a.time.localeCompare(b.time));
                     return <div className="time-group" key={period}>
@@ -832,18 +607,15 @@ function App() {
                           const title = window.prompt('Edit this plan item', item.title);
                           if (title?.trim()) {
                             updateDay(data.selectedDate, current => ({ ...current, plans: current.plans.map(plan => plan.id === item.id ? { ...plan, title: title.trim() } : plan) }));
-                            if (item.source === 'google') void updateGoogleEvent(item, title.trim()).catch((error: unknown) => notify(error instanceof Error ? error.message : 'Could not update Google Calendar event.'));
                           }
                         }}>{item.title}</button>
-                        {item.source === 'google' && <span className="google-tag">G</span>}
                         <button className="row-delete" aria-label={`Delete ${item.title}`} onClick={() => { if (window.confirm(`Delete "${item.title}"?`)) removePlan(item.id); }}><Trash2 size={14} /></button>
                       </div>)}
                     </div>;
                   })}
-                  <form className="inline-add" onSubmit={event => { event.preventDefault(); addPlan(newPlan, newPlanPeriod, undefined, newPlanTarget); setNewPlan(''); }}>
+                  <form className="inline-add" onSubmit={event => { event.preventDefault(); addPlan(newPlan, newPlanPeriod); setNewPlan(''); }}>
                     <Plus size={16} /><input value={newPlan} onChange={event => setNewPlan(event.target.value)} placeholder="Add a little something..." aria-label="New plan item" />
                   <select value={newPlanPeriod} onChange={event => setNewPlanPeriod(event.target.value as PlanItem['period'])} aria-label="Time of day"><option>Morning</option><option>Afternoon</option><option>Evening</option></select>
-                  <select value={newPlanTarget} onChange={event => setNewPlanTarget(event.target.value as 'local' | 'google')} aria-label="Add to calendar"><option value="local">Planner</option><option value="google">Google</option></select>
                     <button className="add-submit" type="submit" disabled={!newPlan.trim()}>Add</button>
                   </form>
                 </article>
@@ -909,7 +681,7 @@ function App() {
                       <div><span>{label}</span><span>{amount}<small> / {target} {unit}</small></span></div><div className="progress-track"><span style={{ width: `${Math.min(100, (amount / target) * 100)}%`, background: color }} /></div>
                     </div>)}
                   </div>
-                  <button className="button-secondary full-button" onClick={() => setPage('Nutrition')}><Plus size={15} /> Add a meal</button>
+                  <button className="button-secondary full-button" onClick={() => setPage('Nutrition')}><ArrowUpRight size={15} /> View daily totals</button>
                 </article>
               </div>
             </div>
@@ -964,40 +736,23 @@ function App() {
           </section>}
 
           {page === 'Nutrition' && <section>
-            <PageTitle eyebrow="FOOD, WITHOUT THE FUSS" title="Nourish yourself." subtitle={`A little check-in for ${formatDate(data.selectedDate, { month: 'long', day: 'numeric' })}.`} />
-            <div className="toolbar-card card"><label className="date-label">LOG FOR <input type="date" value={data.selectedDate} onChange={event => setData(current => ({ ...current, selectedDate: event.target.value }))} /></label><div className="toolbar-right"><span className="soft-badge">SAVED LOCALLY</span></div></div>
-            <div className="nutrition-layout">
-              <div className="meal-column">
-                {mealTypes.map(type => {
-                  const meals = day.meals.filter(meal => meal.type === type);
-                  return <article className="card meal-card" key={type}>
-                    <div className="card-heading"><div><div className="eyebrow">{type.toUpperCase()}</div><h2>{type === 'Snack' ? 'Snacks' : type}</h2></div><span className="count-pill">{meals.length} logged</span></div>
-                    {meals.map(meal => <div className="meal-row" key={meal.id}><div className="meal-symbol"><Apple size={15} /></div><button className="meal-name" onClick={() => editMeal(meal)} aria-label={`Edit meal ${meal.name}`}><strong>{meal.name}</strong><span>{meal.protein}g protein · {meal.carbs}g carbs · {meal.fat}g fat · {meal.sugar}g sugar</span></button><b>{meal.calories}<small> kcal</small></b><ReorderButtons label={meal.name} onMove={direction => updateDay(data.selectedDate, current => ({ ...current, meals: reorderInGroup(current.meals, meal.id, direction, entry => entry.type === type) }))} /><button className="row-delete" onClick={() => removeMeal(meal.id)} aria-label={`Delete meal ${meal.name}`}><Trash2 size={14} /></button></div>)}
-                    {!meals.length && <div className="empty-note">No {type.toLowerCase()} logged today — add one below.</div>}
-                    <form className="inline-add" onSubmit={event => { event.preventDefault(); addMeal(newMeal, type); }}><Plus size={16} /><input value={mealKind === type ? newMeal : ''} onFocus={() => setMealKind(type)} onChange={event => { setMealKind(type); setNewMeal(event.target.value); }} placeholder={`Add ${type.toLowerCase()}...`} aria-label={`Add ${type.toLowerCase()}`} /><button className="add-submit" disabled={!newMeal.trim()} type="submit">Add</button></form>
-                  </article>;
+            <PageTitle eyebrow="END-OF-DAY CHECK-IN" title="Daily nutrition totals." subtitle={`Enter your totals for ${formatDate(data.selectedDate, { month: 'long', day: 'numeric' })}. Changes save automatically.`} />
+            <div className="toolbar-card card"><label className="date-label">DAY <input type="date" value={data.selectedDate} onChange={event => setData(current => ({ ...current, selectedDate: event.target.value }))} /></label></div>
+            <article className="card daily-nutrition-card">
+              <div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot peach" /> DAILY TOTALS</div><h2>{formatDate(data.selectedDate, { month: 'long', day: 'numeric', year: 'numeric' })}</h2></div><span className="soft-badge">SAVES AUTOMATICALLY</span></div>
+              <div className="daily-nutrition-fields">
+                {nutritionFields.map(([label, key, unit, color]) => {
+                  const target = data.targets[key];
+                  const amount = totals[key];
+                  return <label className="daily-nutrition-field" key={key}>
+                    <span>{label} <small>{unit}</small></span>
+                    <div className="daily-nutrition-input"><input type="number" min="0" step={key === 'calories' ? '1' : '0.1'} value={amount} aria-label={`${label} total`} onChange={event => updateNutrition(key, Number.isFinite(event.target.valueAsNumber) ? Math.max(0, event.target.valueAsNumber) : 0)} /><small>{unit}</small></div>
+                    <div className="daily-nutrition-progress"><div><span>{amount} / {target} {unit}</span><b>{target ? Math.round(amount / target * 100) : 0}%</b></div><div className="progress-track"><span style={{ width: `${Math.min(100, target ? amount / target * 100 : 0)}%`, background: color }} /></div></div>
+                  </label>;
                 })}
               </div>
-              <div className="nutrition-side">
-                <article className="card calorie-card">
-                  <div className="eyebrow"><span className="eyebrow-dot amber" /> TODAY'S BALANCE</div><h2>A good day to nourish.</h2><p>There is no score to chase — just a gentle guide.</p>
-                  <div className="calorie-ring" style={{ background: `conic-gradient(var(--accent-secondary) ${Math.min(100, totals.calories / data.targets.calories * 100) * 3.6}deg, #ffffff10 0deg)` }}><div><strong>{totals.calories}</strong><span>of {data.targets.calories} kcal</span></div></div>
-                  <div className="nutrition-targets">{([['Protein', totals.protein, data.targets.protein], ['Carbs', totals.carbs, data.targets.carbs], ['Fat', totals.fat, data.targets.fat], ['Added sugar', totals.sugar, data.targets.sugar]] as const).map(([name, value, target]) => <div key={name}><span>{name}</span><b>{value}<small> / {target}g</small></b><div className="progress-track"><span style={{ width: `${Math.min(100, value / target * 100)}%` }} /></div></div>)}</div>
-                </article>
-                <article className="card staple-card"><div className="card-heading"><div><div className="eyebrow">YOUR USUALS</div><h3>Quick-add staples</h3></div><button className="icon-button tiny" aria-label="Add staple" onClick={() => {
-                  const name = window.prompt('Name your staple');
-                  if (name?.trim()) setData(current => ({ ...current, staples: [...current.staples, { id: uid(), name: name.trim(), type: 'Snack', calories: 250, protein: 12, carbs: 30, fat: 9, sugar: 6 }] }));
-                }}><Plus size={16} /></button></div>
-                  {data.staples.map(staple => <div className="staple-row" key={staple.id}><button className="staple-edit" onClick={() => editStaple(staple)}><strong>{staple.name}</strong><span>{staple.calories} kcal · {staple.protein}g protein</span></button><button className="quick-add" onClick={() => addMeal(staple.name, staple.type, staple)}>+ Add</button><ReorderButtons label={staple.name} onMove={direction => setData(current => ({ ...current, staples: reorderList(current.staples, staple.id, direction) }))} /><button className="row-delete" aria-label={`Delete staple ${staple.name}`} onClick={() => { if (window.confirm(`Delete "${staple.name}"?`)) setData(current => ({ ...current, staples: current.staples.filter(item => item.id !== staple.id) })); }}><X size={14} /></button></div>)}
-                  {!data.staples.length && <div className="empty-note">No food staples yet — add your first favorite above.</div>}
-                </article>
-                <article className="card pantry-card"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot peach" /> USE THESE FIRST</div><h3>Pantry & fridge</h3></div><span className="soft-badge">PANTRY</span></div>
-                  {data.pantry.map(item => <div className="pantry-row" key={item.id}><button className={`check-circle ${item.checked ? 'checked' : ''}`} onClick={() => setData(current => ({ ...current, pantry: current.pantry.map(entry => entry.id === item.id ? { ...entry, checked: !entry.checked } : entry) }))} aria-label={item.checked ? 'Uncheck pantry item' : 'Mark pantry item used'}>{item.checked && <Check size={12} />}</button><button className={`pantry-edit ${item.checked ? 'strike' : ''}`} onClick={() => { const name = window.prompt('Edit pantry item', item.name); if (name?.trim()) setData(current => ({ ...current, pantry: current.pantry.map(entry => entry.id === item.id ? { ...entry, name: name.trim() } : entry) })); }}>{item.name}</button><input className="pantry-date" type="date" value={item.expiresOn ?? ''} aria-label={`${item.name} expiry date`} onChange={event => setData(current => ({ ...current, pantry: current.pantry.map(entry => entry.id === item.id ? { ...entry, expiresOn: event.target.value } : entry) }))} /><ReorderButtons label={item.name} onMove={direction => setData(current => ({ ...current, pantry: reorderList(current.pantry, item.id, direction) }))} /><button className="row-delete" onClick={() => { if (window.confirm(`Delete "${item.name}"?`)) setData(current => ({ ...current, pantry: current.pantry.filter(entry => entry.id !== item.id) })); }} aria-label={`Delete ${item.name}`}><X size={14} /></button></div>)}
-                  {!data.pantry.length && <div className="empty-note">Your pantry is empty — add an item below.</div>}
-                  <form className="small-add-form" onSubmit={event => { event.preventDefault(); if (!newPantry.trim()) return; setData(current => ({ ...current, pantry: [...current.pantry, { id: uid(), name: newPantry.trim(), checked: false, expiresOn: '' }] })); setNewPantry(''); }}><Plus size={14} /><input value={newPantry} onChange={event => setNewPantry(event.target.value)} placeholder="Add an item" aria-label="Add pantry item" /><button aria-label="Save pantry item"><ArrowRight size={15} /></button></form>
-                </article>
-              </div>
-            </div>
+              <label className="daily-nutrition-note">Note <textarea value={totals.note} maxLength={240} placeholder="A short note about the day (optional)" onChange={event => updateNutrition('note', event.target.value)} /></label>
+            </article>
           </section>}
 
           {page === 'Sport' && <section>
@@ -1024,41 +779,6 @@ function App() {
                 <article className="card mobility-card"><div className="mobility-glow"><Flower2 size={22} /></div><div className="eyebrow">TAKE A BREATH</div><h3>Mobility & stretching</h3><p>Log a session whenever you stretch or move.</p><button className="button-secondary full-button" onClick={addWorkout}><Plus size={14} /> Add a mobility workout</button></article>
               </div>
             </div>
-          </section>}
-
-          {page === 'Week' && <section>
-            <PageTitle eyebrow="MAKE SPACE FOR YOURSELF" title="Your week, gently mapped." subtitle="A plan is a suggestion, not a contract." />
-            <div className="week-toolbar card"><button className="button-secondary" onClick={() => setWeekOffset(value => value - 1)}><ChevronLeft size={16} /> Previous</button><strong>{formatDate(weekDays[0], { month: 'short', day: 'numeric' })} — {formatDate(weekDays[6], { month: 'short', day: 'numeric', year: 'numeric' })}</strong><button className="button-secondary" onClick={() => setWeekOffset(value => value + 1)}>Next <ChevronRight size={16} /></button><button className="button-primary" onClick={syncGoogleCalendar} disabled={calendarBusy}>{calendarBusy ? <span className="spinner" /> : <CalendarDays size={15} />} Sync calendar</button></div>
-            <div className="card week-card">
-              <div className="week-grid">
-                <div className="week-time-gutter"><div className="week-head-spacer" />{Array.from({ length: 14 }, (_, hour) => <div className="week-hour" key={hour}>{String(hour + 7).padStart(2, '0')}:00</div>)}</div>
-                {weekDays.map(date => <div className="week-day-column" key={date}>
-                  <button className={`week-day-header ${date === data.selectedDate ? 'selected' : ''}`} onClick={() => setData(current => ({ ...current, selectedDate: date }))}><span>{new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short' })}</span><b>{new Date(`${date}T12:00:00`).getDate()}</b></button>
-                  <div className="week-slots" onDragOver={event => event.preventDefault()} onDrop={event => {
-                    event.preventDefault();
-                    const itemId = event.dataTransfer.getData('text/plain');
-                    const rect = event.currentTarget.getBoundingClientRect();
-                    const targetHour = Math.min(20, Math.max(7, 7 + Math.floor((event.clientY - rect.top) / 43)));
-                    movePlanItem(itemId, date, targetHour);
-                  }}>{Array.from({ length: 14 }, (_, hour) => <button key={hour} className="week-slot" onClick={() => {
-                    const title = window.prompt(`Add an item at ${String(hour + 7).padStart(2, '0')}:00`, '');
-                    if (title?.trim()) {
-                      setData(current => {
-                        const item: PlanItem = { id: uid(), title: title.trim(), time: `${String(hour + 7).padStart(2, '0')}:00`, period: hour < 5 ? 'Morning' : hour < 10 ? 'Afternoon' : 'Evening', done: false, color: colorNames[hour % colorNames.length], source: 'local' };
-                        return { ...current, days: { ...current.days, [date]: { ...getDay(current, date), plans: [...getDay(current, date).plans, item] } } };
-                      });
-                    }
-                  }} aria-label={`Add event ${String(hour + 7).padStart(2, '0')}:00 ${formatDate(date, { weekday: 'long' })}`} />)}
-                  {getDay(data, date).plans.map(item => {
-                    const hour = Number(item.time.slice(0, 2)) - 7;
-                    if (hour < 0 || hour > 13) return null;
-                    return <div className={`week-event ${item.source === 'google' ? 'google-event' : ''}`} key={item.id} draggable onDragStart={event => { event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; }} style={{ top: `${hour * 43 + 3}px`, borderLeftColor: item.color }} title="Drag to move this time block"><b>{item.time}</b><span>{item.title}</span><button onClick={() => { setData(current => ({ ...current, selectedDate: date })); removePlan(item.id); }} aria-label={`Delete ${item.title}`}><X size={11} /></button></div>;
-                  })}
-                  </div>
-                </div>)}
-              </div>
-            </div>
-            <div className="calendar-note"><span className="calendar-dot" /> Planner blocks <span className="google-dot">G</span> Google events <button className="text-button" onClick={() => setPage('Me')}>Calendar settings <ArrowRight size={13} /></button></div>
           </section>}
 
           {page === 'Maps' && <section>
@@ -1165,7 +885,7 @@ function App() {
                 </article>
               </div>
             </div>
-            <SettingsPanel data={data} theme={theme} cloudUser={cloudUser} email={authEmail} password={authPassword} setEmail={setAuthEmail} setPassword={setAuthPassword} changeTheme={changeTheme} changeTarget={changeTarget} saveThemePreset={saveThemePreset} deleteThemePreset={deleteThemePreset} notify={notify} signIn={signIn} signUp={signUp} signOut={signOut} googleConnected={calendarConnected} connectGoogle={handleGoogleConnect} disconnectGoogle={disconnectGoogleCalendar} syncGoogle={syncGoogleCalendar} calendarList={calendarList} visibleCalendars={visibleCalendars} setVisibleCalendars={persistCalendarSelection} exportBackup={exportBackup} importBackup={importBackup} clearAllData={clearAllData} />
+            <SettingsPanel data={data} theme={theme} cloudUser={cloudUser} email={authEmail} password={authPassword} setEmail={setAuthEmail} setPassword={setAuthPassword} changeTheme={changeTheme} changeTarget={changeTarget} saveThemePreset={saveThemePreset} deleteThemePreset={deleteThemePreset} notify={notify} signIn={signIn} signUp={signUp} signOut={signOut} exportBackup={exportBackup} importBackup={importBackup} clearAllData={clearAllData} />
           </section>}
         </div>
         <footer className="app-footer"><span>Made for the life you're actually living.</span><span><i className={`footer-dot ${syncState}`} />{cloudUser ? 'Your days are syncing' : 'Your days stay on this device'}</span></footer>
@@ -1197,8 +917,7 @@ function ReorderButtons({ label, onMove }: { label: string; onMove: (direction: 
 function SettingsPanel({
   data, theme, cloudUser, email, password, setEmail, setPassword, changeTheme, changeTarget,
   saveThemePreset, deleteThemePreset,
-  notify, signIn, signUp, signOut, googleConnected, connectGoogle, syncGoogle, calendarList,
-  disconnectGoogle, visibleCalendars, setVisibleCalendars, exportBackup, importBackup, clearAllData,
+  notify, signIn, signUp, signOut, exportBackup, importBackup, clearAllData,
 }: {
   data: PlannerData;
   theme: ThemeSettings;
@@ -1215,13 +934,6 @@ function SettingsPanel({
   signIn: (event: FormEvent) => void;
   signUp: () => void;
   signOut: () => void;
-  googleConnected: boolean;
-  connectGoogle: () => Promise<void>;
-  disconnectGoogle: () => Promise<void>;
-  syncGoogle: () => Promise<void>;
-  calendarList: Array<{ id: string; summary: string; color: string }>;
-  visibleCalendars: string[];
-  setVisibleCalendars: (ids: string[]) => void;
   exportBackup: () => void;
   importBackup: (event: ChangeEvent<HTMLInputElement>) => void;
   clearAllData: () => Promise<void>;
@@ -1262,16 +974,13 @@ function SettingsPanel({
       <div className="settings-stack">
         <article className="card settings-card"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot amber" /> YOUR OWN MEASURES</div><h2>Targets & countdown</h2></div><Target size={17} className="muted-icon" /></div>
           <div className="target-grid">{([
-            ['Calories', 'calories', 'kcal'], ['Protein', 'protein', 'g'], ['Carbs', 'carbs', 'g'], ['Fat', 'fat', 'g'], ['Added sugar limit', 'sugar', 'g'], ['Water glasses', 'water', 'glasses'], ['Sleep hours', 'sleep', 'hours'], ['Books this year', 'yearlyBooks', 'books'], ['Running this year', 'yearlyKm', 'km'], ['Weekly running', 'weeklyRunningKm', 'km'], ['Weekly workouts', 'weeklyWorkouts', 'sessions'],
+            ['Calories', 'calories', 'kcal'], ['Protein', 'protein', 'g'], ['Carbs', 'carbs', 'g'], ['Fat', 'fat', 'g'], ['Added sugar', 'sugar', 'g'], ['Water glasses', 'water', 'glasses'], ['Sleep hours', 'sleep', 'hours'], ['Books this year', 'yearlyBooks', 'books'], ['Running this year', 'yearlyKm', 'km'], ['Weekly running', 'weeklyRunningKm', 'km'], ['Weekly workouts', 'weeklyWorkouts', 'sessions'],
           ] as const).map(([label, key, unit]) => <label className="target-field" key={key}><span>{label}</span><div><input type="number" min="1" value={data.targets[key]} onChange={event => changeTarget(key, Math.max(1, Number(event.target.value)))} /><small>{unit}</small></div></label>)}</div>
           <div className="setting-row countdown-settings"><div><strong>Countdown</strong><span>What are you looking forward to?</span></div><input type="text" value={data.targets.countdownTitle} onChange={event => changeTarget('countdownTitle', event.target.value)} aria-label="Countdown title" /></div>
           <label className="setting-row countdown-date"><span><strong>Its date</strong></span><input type="date" value={data.targets.countdownDate} onChange={event => changeTarget('countdownDate', event.target.value)} /></label>
         </article>
-        <article className="card settings-card"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot blue" /> YOUR DAYS, WHEREVER YOU ARE</div><h2>Cloud & calendar</h2></div><Cloud size={18} className="muted-icon" /></div>
+        <article className="card settings-card"><div className="card-heading"><div><div className="eyebrow"><span className="eyebrow-dot blue" /> YOUR DAYS, WHEREVER YOU ARE</div><h2>Cloud sync</h2></div><Cloud size={18} className="muted-icon" /></div>
           {cloudUser ? <div className="cloud-connected"><div className="connected-mark"><Check size={15} /></div><div><strong>Synced to your account</strong><span>{cloudUser.email}</span></div><button className="button-secondary" onClick={signOut}>Sign out</button></div> : <form className="auth-form" onSubmit={signIn}><p>Optional cloud sync keeps your planner available on every device. Without Supabase setup, everything stays local.</p><input type="email" placeholder="Email address" value={email} onChange={event => setEmail(event.target.value)} aria-label="Email address" required /><input type="password" placeholder="Password" value={password} onChange={event => setPassword(event.target.value)} aria-label="Password" minLength={6} required /><div className="auth-buttons"><button className="button-primary" type="submit">Sign in</button><button className="button-secondary" type="button" onClick={signUp}>Create account</button></div></form>}
-          <div className="integration-row"><div className="google-g">G</div><div><strong>Google Calendar</strong><span>{googleConnected ? 'Connected · Calendar scope granted' : 'Two-way sync through Supabase OAuth'}</span></div>{googleConnected && <button className="button-secondary" onClick={() => { void disconnectGoogle(); }}>Disconnect</button>}<button className="button-secondary" onClick={() => { void connectGoogle(); }}>{googleConnected ? 'Reconnect' : 'Connect'}</button></div>
-          <button className="button-secondary full-button calendar-sync-button" onClick={() => { void syncGoogle(); }}><CalendarDays size={15} /> Sync calendars now</button>
-          {calendarList.length > 0 && <div className="calendar-select-list"><div className="eyebrow">VISIBLE CALENDARS</div>{calendarList.map(calendar => <label key={calendar.id}><input type="checkbox" checked={visibleCalendars.includes(calendar.id)} onChange={event => setVisibleCalendars(event.target.checked ? [...visibleCalendars, calendar.id] : visibleCalendars.filter(id => id !== calendar.id))} /><i style={{ background: calendar.color }} />{calendar.summary}</label>)}</div>}
         </article>
         <article className="card settings-card backup-card"><div className="card-heading"><div><div className="eyebrow">YOUR DATA BELONGS TO YOU</div><h3>Back up & restore</h3></div><CloudOff size={17} className="muted-icon" /></div><p>Download a complete JSON copy, or restore from an earlier backup.</p><div className="backup-actions"><button className="button-secondary" onClick={exportBackup}><ArrowDown size={14} /> Export JSON</button><label className="button-secondary import-button"><Upload size={14} /> Import JSON<input type="file" accept="application/json,.json" onChange={importBackup} /></label></div></article>
         <article className="card settings-card backup-card"><div className="card-heading"><div><div className="eyebrow">START FRESH</div><h3>Clear all data</h3></div><Trash2 size={17} className="muted-icon" /></div><p>Remove your planner data from this device{cloudUser ? ' and your signed-in account' : ''}. This cannot be undone.</p><button className="button-secondary button-danger full-button" onClick={() => { void clearAllData(); }}><Trash2 size={14} /> Reset / Clear All Data</button></article>

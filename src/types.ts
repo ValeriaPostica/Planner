@@ -1,5 +1,4 @@
-export type NavPage = 'Today' | 'Nutrition' | 'Sport' | 'Week' | 'Maps' | 'Review' | 'Me';
-export type MealType = 'Breakfast' | 'Lunch' | 'Dinner' | 'Snack';
+export type NavPage = 'Today' | 'Nutrition' | 'Sport' | 'Maps' | 'Review' | 'Me';
 export type BookStatus = 'To Read' | 'Reading' | 'Finished';
 
 export interface ThemeSettings {
@@ -33,6 +32,15 @@ export interface Targets {
   countdownDate: string;
 }
 
+export interface NutritionTotals {
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  sugar: number;
+  note: string;
+}
+
 export interface PlanItem {
   id: string;
   title: string;
@@ -40,9 +48,6 @@ export interface PlanItem {
   period: 'Morning' | 'Afternoon' | 'Evening';
   done: boolean;
   color: string;
-  source: 'local' | 'google';
-  googleId?: string;
-  googleCalendarId?: string;
 }
 
 export interface TodoItem {
@@ -52,17 +57,6 @@ export interface TodoItem {
   date: string;
 }
 
-export interface Meal {
-  id: string;
-  name: string;
-  type: MealType;
-  calories: number;
-  protein: number;
-  carbs: number;
-  fat: number;
-  sugar: number;
-}
-
 export interface DayRecord {
   date: string;
   water: number;
@@ -70,7 +64,7 @@ export interface DayRecord {
   mood: number;
   journal: string;
   plans: PlanItem[];
-  meals: Meal[];
+  nutrition?: NutritionTotals;
 }
 
 export interface Habit {
@@ -128,21 +122,12 @@ export interface MindNode {
   color: string;
 }
 
-export interface PantryItem {
-  id: string;
-  name: string;
-  checked: boolean;
-  expiresOn?: string;
-}
-
 export interface PlannerData {
   version: 1;
   selectedDate: string;
   targets: Targets;
   theme: ThemeSettings;
   themePresets: Array<{ name: string; theme: ThemeSettings }>;
-  visibleCalendarIds: string[];
-  calendarSelectionConfigured: boolean;
   days: Record<string, DayRecord>;
   todos: TodoItem[];
   habits: Habit[];
@@ -154,6 +139,4 @@ export interface PlannerData {
   areas: LifeArea[];
   snapshots: Array<{ date: string; scores: Record<string, number> }>;
   nodes: MindNode[];
-  staples: Meal[];
-  pantry: PantryItem[];
 }

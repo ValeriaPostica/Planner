@@ -37,13 +37,15 @@ create table if not exists public.daily_records (
   journal text not null default '',
   completed_tasks jsonb not null default '[]'::jsonb,
   habit_completions jsonb not null default '[]'::jsonb,
-  meals jsonb not null default '[]'::jsonb,
+  nutrition jsonb not null default '{"calories":0,"protein":0,"carbs":0,"fat":0,"sugar":0,"note":""}'::jsonb,
   daily_snapshot jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (user_id, record_date)
 );
 create index if not exists daily_records_user_date_idx on public.daily_records (user_id, record_date desc);
+alter table public.daily_records add column if not exists nutrition jsonb not null
+  default '{"calories":0,"protein":0,"carbs":0,"fat":0,"sugar":0,"note":""}'::jsonb;
 
 create table if not exists public.schedule_items (
   id uuid primary key default gen_random_uuid(),
@@ -54,17 +56,11 @@ create table if not exists public.schedule_items (
   period text not null default 'Morning',
   color text not null default '#a78bfa',
   completed boolean not null default false,
-  source text not null default 'local' check (source in ('local', 'google')),
-  google_event_id text,
-  google_calendar_id text,
   details jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 create index if not exists schedule_items_user_date_idx on public.schedule_items (user_id, record_date, start_time);
-create unique index if not exists schedule_items_google_event_idx
-  on public.schedule_items (user_id, google_calendar_id, google_event_id)
-  where google_event_id is not null;
 
 create table if not exists public.todos (
   id uuid primary key default gen_random_uuid(),
@@ -111,48 +107,6 @@ create table if not exists public.streaks (
   best_days integer not null default 0 check (best_days >= current_days),
   slipped_at date,
   sort_order integer not null default 0,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
-create table if not exists public.meals (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  record_date date not null,
-  meal_type text not null check (meal_type in ('Breakfast', 'Lunch', 'Dinner', 'Snack')),
-  name text not null,
-  calories numeric(8,2) not null default 0,
-  protein_g numeric(8,2) not null default 0,
-  carbs_g numeric(8,2) not null default 0,
-  fat_g numeric(8,2) not null default 0,
-  added_sugar_g numeric(8,2) not null default 0,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-create index if not exists meals_user_date_idx on public.meals (user_id, record_date desc);
-
-create table if not exists public.food_staples (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  name text not null,
-  meal_type text not null default 'Snack',
-  calories numeric(8,2) not null default 0,
-  protein_g numeric(8,2) not null default 0,
-  carbs_g numeric(8,2) not null default 0,
-  fat_g numeric(8,2) not null default 0,
-  added_sugar_g numeric(8,2) not null default 0,
-  sort_order integer not null default 0,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
-);
-
-create table if not exists public.pantry_items (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  name text not null,
-  expires_on date,
-  used boolean not null default false,
-  note text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -265,23 +219,15 @@ create table if not exists public.theme_presets (
 );
 create unique index if not exists theme_presets_user_name_idx on public.theme_presets (user_id, name);
 
-create table if not exists public.google_calendar_preferences (
-  user_id uuid primary key references auth.users(id) on delete cascade,
-  visible_calendar_ids text[] not null default '{}'::text[],
-  selection_configured boolean not null default false,
-  last_synced_at timestamptz,
-  updated_at timestamptz not null default now()
-);
-
 -- Enable RLS and restrict every row to its authenticated owner.
 do $$
 declare
   table_name text;
   table_names text[] := array[
     'planner_state', 'daily_records', 'schedule_items', 'todos', 'habits',
-    'habit_logs', 'streaks', 'meals', 'food_staples', 'pantry_items', 'runs', 'workouts',
+    'habit_logs', 'streaks', 'runs', 'workouts',
     'books', 'life_wheel_categories', 'life_wheel_snapshots', 'mind_map_nodes',
-    'user_targets', 'theme_presets', 'google_calendar_preferences'
+    'user_targets', 'theme_presets'
   ];
 begin
   foreach table_name in array table_names loop
@@ -306,10 +252,10 @@ create policy profiles_owner_all on public.profiles
 grant usage on schema public to authenticated;
 grant select, insert, update, delete on table
   public.profiles, public.planner_state, public.daily_records, public.schedule_items,
-  public.todos, public.habits, public.habit_logs, public.streaks, public.meals,
-  public.food_staples, public.pantry_items, public.runs, public.workouts, public.books,
+  public.todos, public.habits, public.habit_logs, public.streaks,
+  public.runs, public.workouts, public.books,
   public.life_wheel_categories, public.life_wheel_snapshots, public.mind_map_nodes,
-  public.user_targets, public.theme_presets, public.google_calendar_preferences
+  public.user_targets, public.theme_presets
 to authenticated;
 
 -- Automatically provision a profile for a new auth user.
@@ -337,9 +283,8 @@ declare
   table_name text;
   table_names text[] := array[
     'profiles', 'planner_state', 'daily_records', 'schedule_items', 'todos', 'habits',
-    'streaks', 'meals', 'food_staples', 'pantry_items', 'runs', 'workouts', 'books',
-    'life_wheel_categories', 'mind_map_nodes', 'user_targets', 'theme_presets',
-    'google_calendar_preferences'
+    'streaks', 'runs', 'workouts', 'books', 'life_wheel_categories', 'mind_map_nodes',
+    'user_targets', 'theme_presets'
   ];
 begin
   foreach table_name in array table_names loop

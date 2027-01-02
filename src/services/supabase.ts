@@ -27,7 +27,7 @@ export async function savePlannerData(userId: string, data: PlannerData): Promis
       ...data.todos.filter(item => item.date === day.date).map(item => ({ ...item, kind: 'todo' })),
     ],
     habit_completions: data.habitChecks[day.date] ?? [],
-    meals: day.meals,
+    nutrition: day.nutrition ?? { calories: 0, protein: 0, carbs: 0, fat: 0, sugar: 0, note: '' },
     daily_snapshot: { plans: day.plans, todos: data.todos.filter(item => item.date === day.date) },
   }));
   for (let index = 0; index < dailyRows.length; index += 500) {
